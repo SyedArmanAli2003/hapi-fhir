@@ -19,7 +19,7 @@ Running log for the Olympus task built on hapi-fhir. Stage: **local build comple
 | deliverables/solution.patch | `e1208b388fd4e9567b14f211871e0b499f2cee32d8a067a4d60f2e5034a85b37` |
 | deliverables/Description.md | `8f11f393ad420715fbc9c4672c48b6ec8f80e3cd8fb701a654b8e5fc6cde694b` (326 words) |
 | deliverables/Dockerfile | `9b51640927f6c3201cd7f4600283783780b2085a5fed9baa0d6618bad6bb8d2b` |
-| deliverables/metadata.md | `970c60d99a7d7386343349d02500b5ea382bb3cfaf58664345880b067761f11f` |
+| deliverables/metadata.md | `405d9582f162282553eeb35d73a444582a012251d6db685e16a99d88a9b3a90e` |
 
 ### Contents
 
@@ -142,11 +142,10 @@ Two smaller fixes came out of the same pass: the copy, the Maven log and the tem
 
 ## Blocked (not runnable from this session)
 
-- **Platform:**
-  - no `shipd` CLI;
-  - no `SHIPD_TOKEN`;
-  - `shipd.ai` and `*.convex.cloud` are not on this environment's network allowlist.
-  - Not run: the dedup probe (`dupscan`) on a draft, the scope probe, prechecks, Scope Gate, the push, and everything in `/automode`.
+- **Platform:** nothing was run on the platform from this session.
+  - The user chose not to use the shipd CLI, so the CLI install and sign-in steps are skipped. The four files are uploaded to the platform by the user, without the CLI.
+  - Not run: the dedup check on a draft, the scope probe, prechecks, Scope Gate, and everything after the upload (quality checks, rollouts, Trial QA).
+  - After the upload, compare the platform's copy of each file with the sha256 values above.
 - **orionprobe:** NOT MEASURED. The Orion-matched Codex model is not available here. The first unhinted platform Orion run is the measurement.
 - **Docker:** no daemon. The Dockerfile was checked against the static checklist and its build steps were emulated on the host (see below). The platform's `build-run` is its first real build.
 - **Base image name:** `olympus-base-jvm`, per the author reference table. Its contents (JDK version, whether Maven 3.9 is present) are not verified. The Dockerfile installs Maven 3.9.9 from repo.maven.apache.org only when `mvn` is missing or older than 3.9. The repository's `mvnw` pins 3.6.3, which the enforcer rejects.
