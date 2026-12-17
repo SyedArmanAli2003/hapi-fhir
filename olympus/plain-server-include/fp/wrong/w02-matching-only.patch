@@ -1,0 +1,156 @@
+diff --git a/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/ResourceReferenceInfo.java b/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/ResourceReferenceInfo.java
+index 8460e6f1..f79eaea6 100644
+--- a/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/ResourceReferenceInfo.java
++++ b/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/ResourceReferenceInfo.java
+@@ -23,6 +23,7 @@ import ca.uhn.fhir.context.FhirContext;
+ import ca.uhn.fhir.context.RuntimeResourceDefinition;
+ import ca.uhn.fhir.context.RuntimeSearchParam;
+ import ca.uhn.fhir.model.api.Include;
++import ca.uhn.fhir.rest.api.RestSearchParameterTypeEnum;
+ import org.apache.commons.lang3.builder.ToStringBuilder;
+ import org.apache.commons.lang3.builder.ToStringStyle;
+ import org.hl7.fhir.instance.model.api.IBaseReference;
+@@ -31,11 +32,21 @@ import org.hl7.fhir.instance.model.api.IBaseResource;
+ import java.util.Iterator;
+ import java.util.List;
+ import java.util.Set;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++import static org.apache.commons.lang3.StringUtils.isBlank;
++import static org.apache.commons.lang3.StringUtils.isNotBlank;
+ 
+ /**
+  * Created by Bill de Beaubien on 2/26/2015.
+  */
+ public class ResourceReferenceInfo {
++	private static final Pattern WHERE_RESOLVE_IS =
++			Pattern.compile("^(.+?)\\s*\\.\\s*where\\s*\\(\\s*resolve\\s*\\(\\s*\\)\\s+is\\s+([A-Za-z]+)\\s*\\)$");
++	private static final Pattern AS_REFERENCE =
++			Pattern.compile("^(.+?)(?:\\s+as\\s+Reference|\\s*\\.\\s*(?:as|ofType)\\s*\\(\\s*Reference\\s*\\))$");
++
+ 	private String myOwningResource;
+ 	private String myName;
+ 	private IBaseReference myResource;
+@@ -87,32 +98,100 @@ public class ResourceReferenceInfo {
+ 	}
+ 
+ 	public boolean matchesInclude(Include theInclude) {
+-		if (theInclude.getValue().equals("*")) {
++		String value = theInclude.getValue();
++		if (value.equals("*")) {
+ 			return true;
+ 		}
+-		int colonIndex = theInclude.getValue().indexOf(':');
+-		if (colonIndex != -1) {
+-			// DSTU2+ style
+-			String resourceName = theInclude.getValue().substring(0, colonIndex);
+-			String paramName = theInclude.getValue().substring(colonIndex + 1);
+-			RuntimeResourceDefinition resourceDef = myContext.getResourceDefinition(resourceName);
+-			if (resourceDef != null) {
+-				RuntimeSearchParam searchParamDef = resourceDef.getSearchParam(paramName);
+-				if (searchParamDef != null) {
+-					final String completeName = myOwningResource + "." + myName;
+-					boolean matched = false;
+-					for (String s : searchParamDef.getPathsSplit()) {
+-						if (s.equals(completeName) || s.startsWith(completeName + ".")) {
+-							matched = true;
+-							break;
+-						}
+-					}
+-					return matched;
++		int colonIndex = value.indexOf(':');
++		if (colonIndex == -1) {
++			// DSTU1 style
++			return value.equals(myOwningResource + '.' + myName);
++		}
++
++		String resourceName = theInclude.getParamType();
++		String paramName = theInclude.getParamName();
++		String targetType = theInclude.getParamTargetType();
++		if (myName == null || !myOwningResource.equals(resourceName) || isBlank(paramName)) {
++			return false;
++		}
++
++		RuntimeResourceDefinition resourceDef = myContext.getResourceDefinition(resourceName);
++		String referencedType = getReferencedResourceType();
++		if (isNotBlank(targetType) && !targetType.equals(referencedType)) {
++			return false;
++		}
++
++		if (paramName.equals("*")) {
++			for (RuntimeSearchParam nextParam : resourceDef.getSearchParams()) {
++				if (matchesSearchParam(nextParam, referencedType)) {
++					return true;
+ 				}
+ 			}
+ 			return false;
+ 		}
+-		// DSTU1 style
+-		return (theInclude.getValue().equals(myOwningResource + '.' + myName));
++
++		RuntimeSearchParam searchParamDef = resourceDef.getSearchParam(paramName);
++		return searchParamDef != null && matchesSearchParam(searchParamDef, referencedType);
++	}
++
++	/**
++	 * Returns <code>true</code> if the given search parameter is a reference parameter whose
++	 * expression selects this reference, and if the resource it points to is one the parameter
++	 * can return (honouring both the declared targets and any <code>resolve() is</code> restriction
++	 * in the expression)
++	 */
++	private boolean matchesSearchParam(RuntimeSearchParam theSearchParam, String theReferencedType) {
++		if (theSearchParam.getParamType() != RestSearchParameterTypeEnum.REFERENCE) {
++			return false;
++		}
++		Set<String> targets = theSearchParam.getTargets();
++		if (theReferencedType != null
++				&& targets != null
++				&& !targets.isEmpty()
++				&& !targets.contains(theReferencedType)) {
++			return false;
++		}
++
++		final String completeName = myOwningResource + "." + myName;
++		for (String nextPath : theSearchParam.getPathsSplitForResourceType(myOwningResource)) {
++			String path = stripEnclosingParentheses(nextPath.trim());
++			String restriction = null;
++			Matcher whereMatcher = WHERE_RESOLVE_IS.matcher(path);
++			if (whereMatcher.matches()) {
++				path = whereMatcher.group(1);
++				restriction = whereMatcher.group(2);
++			}
++			Matcher asMatcher = AS_REFERENCE.matcher(path);
++			if (asMatcher.matches()) {
++				path = asMatcher.group(1);
++			}
++			path = stripEnclosingParentheses(path.trim());
++
++			if (!path.equals(completeName)) {
++				continue;
++			}
++			if (restriction != null && theReferencedType != null && !restriction.equals(theReferencedType)) {
++				continue;
++			}
++			return true;
++		}
++		return false;
++	}
++
++	private String getReferencedResourceType() {
++		IBaseResource resource = myResource.getResource();
++		if (resource != null) {
++			return myContext.getResourceType(resource);
++		}
++		String type = myResource.getReferenceElement().getResourceType();
++		return isNotBlank(type) ? type : null;
++	}
++
++	private static String stripEnclosingParentheses(String thePath) {
++		String retVal = thePath;
++		while (retVal.length() > 1 && retVal.charAt(0) == '(' && retVal.charAt(retVal.length() - 1) == ')') {
++			retVal = retVal.substring(1, retVal.length() - 1).trim();
++		}
++		return retVal;
+ 	}
+ }

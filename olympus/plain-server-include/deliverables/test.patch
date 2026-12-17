@@ -1,0 +1,1806 @@
+diff --git a/hapi-fhir-structures-dstu2.1/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionDstu21a7c3e19fTest.java b/hapi-fhir-structures-dstu2.1/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionDstu21a7c3e19fTest.java
+new file mode 100644
+index 00000000..46961e49
+--- /dev/null
++++ b/hapi-fhir-structures-dstu2.1/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionDstu21a7c3e19fTest.java
+@@ -0,0 +1,129 @@
++package ca.uhn.fhir.rest.server;
++
++import ca.uhn.fhir.context.FhirContext;
++import ca.uhn.fhir.model.api.Include;
++import ca.uhn.fhir.rest.annotation.IncludeParam;
++import ca.uhn.fhir.rest.annotation.Search;
++import ca.uhn.fhir.rest.api.EncodingEnum;
++import ca.uhn.fhir.test.utilities.server.RestfulServerExtension;
++import org.hl7.fhir.instance.model.api.IBaseResource;
++import org.hl7.fhir.dstu2016may.model.Bundle;
++import org.hl7.fhir.dstu2016may.model.Organization;
++import org.hl7.fhir.dstu2016may.model.Patient;
++import org.hl7.fhir.dstu2016may.model.Practitioner;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.extension.RegisterExtension;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Set;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++class IncludeSelectionDstu21a7c3e19fTest {
++
++	private static final FhirContext ourCtx = FhirContext.forDstu2_1();
++	private static List<IBaseResource> ourMatches = new ArrayList<>();
++
++	@RegisterExtension
++	static RestfulServerExtension ourServer = new RestfulServerExtension(ourCtx)
++			.registerProvider(new OrganizationProvider())
++			.registerProvider(new PatientProvider())
++			.setDefaultResponseEncoding(EncodingEnum.JSON);
++
++	@AfterEach
++	void after() {
++		ourMatches = new ArrayList<>();
++	}
++
++	@Test
++	void plainIncludeStopsAtMatchesAndIterateIncludeFollowsTheChain() {
++		ourMatches = List.of(organizationChain());
++		Bundle plain = search("/Organization?_include=Organization:partof");
++		assertThat(includeIds(plain)).containsExactly("Organization/o2");
++
++		ourMatches = List.of(organizationChain());
++		Bundle iterate = search("/Organization?_include:iterate=Organization:partof");
++		assertThat(includeIds(iterate)).containsExactlyInAnyOrder("Organization/o2", "Organization/o3");
++	}
++
++	@Test
++	void targetTypeLimitsTheIncludeToThatType() {
++		Practitioner practitioner = new Practitioner();
++		practitioner.setId("pr1");
++		Organization org = new Organization();
++		org.setId("gp");
++		Patient patient = new Patient();
++		patient.setId("p1");
++		patient.addCareProvider().setResource(practitioner);
++		patient.addCareProvider().setResource(org);
++		ourMatches = List.of(patient);
++		Bundle practitionersOnly = search("/Patient?_include=Patient:careprovider:Practitioner");
++		assertThat(includeIds(practitionersOnly)).containsExactly("Practitioner/pr1");
++
++		ourMatches = List.of(patient);
++		Bundle organizationsOnly = search("/Patient?_include=Patient:careprovider:Organization");
++		assertThat(includeIds(organizationsOnly)).containsExactly("Organization/gp");
++	}
++
++	private static Organization organizationChain() {
++		Organization o3 = new Organization();
++		o3.setId("o3");
++		Organization o2 = new Organization();
++		o2.setId("o2");
++		o2.getPartOf().setResource(o3);
++		Organization o1 = new Organization();
++		o1.setId("o1");
++		o1.getPartOf().setResource(o2);
++		return o1;
++	}
++
++	private static Bundle search(String theUrl) {
++		return ourServer.fhirRequest(theUrl).get().assertStatus(200).getBodyAsResource(Bundle.class);
++	}
++
++	private static List<String> includeIds(Bundle theBundle) {
++		List<String> retVal = new ArrayList<>();
++		for (Bundle.BundleEntryComponent next : theBundle.getEntry()) {
++			if (next.getSearch().getMode() == Bundle.SearchEntryMode.INCLUDE) {
++				retVal.add(next.getResource().getIdElement().toUnqualifiedVersionless().getValue());
++			}
++		}
++		return retVal;
++	}
++
++	private static <T extends IBaseResource> List<T> matchesOf(Class<T> theType) {
++		List<T> retVal = new ArrayList<>();
++		for (IBaseResource next : ourMatches) {
++			if (theType.isInstance(next)) {
++				retVal.add(theType.cast(next));
++			}
++		}
++		return retVal;
++	}
++
++	public static class OrganizationProvider implements IResourceProvider {
++		@Override
++		public Class<Organization> getResourceType() {
++			return Organization.class;
++		}
++
++		@Search
++		public List<Organization> search(@IncludeParam Set<Include> theIncludes) {
++			return matchesOf(Organization.class);
++		}
++	}
++
++	public static class PatientProvider implements IResourceProvider {
++		@Override
++		public Class<Patient> getResourceType() {
++			return Patient.class;
++		}
++
++		@Search
++		public List<Patient> search(@IncludeParam Set<Include> theIncludes) {
++			return matchesOf(Patient.class);
++		}
++	}
++}
+diff --git a/hapi-fhir-structures-dstu2/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionDstu2a7c3e19fTest.java b/hapi-fhir-structures-dstu2/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionDstu2a7c3e19fTest.java
+new file mode 100644
+index 00000000..8efa437d
+--- /dev/null
++++ b/hapi-fhir-structures-dstu2/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionDstu2a7c3e19fTest.java
+@@ -0,0 +1,155 @@
++package ca.uhn.fhir.rest.server;
++
++import ca.uhn.fhir.context.FhirContext;
++import ca.uhn.fhir.model.api.Include;
++import ca.uhn.fhir.rest.annotation.IncludeParam;
++import ca.uhn.fhir.rest.annotation.Search;
++import ca.uhn.fhir.rest.api.EncodingEnum;
++import ca.uhn.fhir.test.utilities.server.RestfulServerExtension;
++import org.hl7.fhir.instance.model.api.IBaseResource;
++import ca.uhn.fhir.model.dstu2.resource.Bundle;
++import ca.uhn.fhir.model.dstu2.resource.Group;
++import ca.uhn.fhir.model.dstu2.resource.Observation;
++import ca.uhn.fhir.model.dstu2.resource.Organization;
++import ca.uhn.fhir.model.dstu2.resource.Patient;
++import ca.uhn.fhir.model.dstu2.resource.Practitioner;
++import ca.uhn.fhir.model.dstu2.valueset.SearchEntryModeEnum;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.extension.RegisterExtension;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Set;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++class IncludeSelectionDstu2a7c3e19fTest {
++
++	private static final FhirContext ourCtx = FhirContext.forDstu2Cached();
++	private static List<IBaseResource> ourMatches = new ArrayList<>();
++
++	@RegisterExtension
++	static RestfulServerExtension ourServer = new RestfulServerExtension(ourCtx)
++			.registerProvider(new OrganizationProvider())
++			.registerProvider(new PatientProvider())
++			.registerProvider(new ObservationProvider())
++			.setDefaultResponseEncoding(EncodingEnum.JSON);
++
++	@AfterEach
++	void after() {
++		ourMatches = new ArrayList<>();
++	}
++
++	@Test
++	void plainIncludeStopsAtMatchesAndIterateIncludeFollowsTheChain() {
++		ourMatches = List.of(organizationChain());
++		Bundle plain = search("/Organization?_include=Organization:partof");
++		assertThat(includeIds(plain)).containsExactly("Organization/o2");
++
++		ourMatches = List.of(organizationChain());
++		Bundle iterate = search("/Organization?_include:iterate=Organization:partof");
++		assertThat(includeIds(iterate)).containsExactlyInAnyOrder("Organization/o2", "Organization/o3");
++	}
++
++	@Test
++	void targetTypeAndParameterTargetRestrictionAreHonoured() {
++		Practitioner practitioner = new Practitioner();
++		practitioner.setId("pr1");
++		Organization org = new Organization();
++		org.setId("gp");
++		Patient patient = new Patient();
++		patient.setId("p1");
++		patient.addCareProvider().setResource(practitioner);
++		patient.addCareProvider().setResource(org);
++		ourMatches = List.of(patient);
++		Bundle practitionersOnly = search("/Patient?_include=Patient:careprovider:Practitioner");
++		assertThat(includeIds(practitionersOnly)).containsExactly("Practitioner/pr1");
++
++		Group group = new Group();
++		group.setId("g1");
++		Observation groupObservation = new Observation();
++		groupObservation.setId("ob1");
++		groupObservation.getSubject().setResource(group);
++		Patient subject = new Patient();
++		subject.setId("p9");
++		Observation patientObservation = new Observation();
++		patientObservation.setId("ob2");
++		patientObservation.getSubject().setResource(subject);
++		ourMatches = List.of(groupObservation, patientObservation);
++		Bundle patientsOnly = search("/Observation?_include=Observation:patient");
++		assertThat(includeIds(patientsOnly)).containsExactly("Patient/p9");
++	}
++
++	private static Organization organizationChain() {
++		Organization o3 = new Organization();
++		o3.setId("o3");
++		Organization o2 = new Organization();
++		o2.setId("o2");
++		o2.getPartOf().setResource(o3);
++		Organization o1 = new Organization();
++		o1.setId("o1");
++		o1.getPartOf().setResource(o2);
++		return o1;
++	}
++
++	private static Bundle search(String theUrl) {
++		return ourServer.fhirRequest(theUrl).get().assertStatus(200).getBodyAsResource(Bundle.class);
++	}
++
++	private static List<String> includeIds(Bundle theBundle) {
++		List<String> retVal = new ArrayList<>();
++		for (Bundle.Entry next : theBundle.getEntry()) {
++			if (next.getSearch().getModeElement().getValueAsEnum() == SearchEntryModeEnum.INCLUDE) {
++				retVal.add(next.getResource().getIdElement().toUnqualifiedVersionless().getValue());
++			}
++		}
++		return retVal;
++	}
++
++	private static <T extends IBaseResource> List<T> matchesOf(Class<T> theType) {
++		List<T> retVal = new ArrayList<>();
++		for (IBaseResource next : ourMatches) {
++			if (theType.isInstance(next)) {
++				retVal.add(theType.cast(next));
++			}
++		}
++		return retVal;
++	}
++
++	public static class OrganizationProvider implements IResourceProvider {
++		@Override
++		public Class<Organization> getResourceType() {
++			return Organization.class;
++		}
++
++		@Search
++		public List<Organization> search(@IncludeParam Set<Include> theIncludes) {
++			return matchesOf(Organization.class);
++		}
++	}
++
++	public static class PatientProvider implements IResourceProvider {
++		@Override
++		public Class<Patient> getResourceType() {
++			return Patient.class;
++		}
++
++		@Search
++		public List<Patient> search(@IncludeParam Set<Include> theIncludes) {
++			return matchesOf(Patient.class);
++		}
++	}
++
++	public static class ObservationProvider implements IResourceProvider {
++		@Override
++		public Class<Observation> getResourceType() {
++			return Observation.class;
++		}
++
++		@Search
++		public List<Observation> search(@IncludeParam Set<Include> theIncludes) {
++			return matchesOf(Observation.class);
++		}
++	}
++}
+diff --git a/hapi-fhir-structures-dstu3/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionDstu3a7c3e19fTest.java b/hapi-fhir-structures-dstu3/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionDstu3a7c3e19fTest.java
+new file mode 100644
+index 00000000..c0f8d721
+--- /dev/null
++++ b/hapi-fhir-structures-dstu3/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionDstu3a7c3e19fTest.java
+@@ -0,0 +1,154 @@
++package ca.uhn.fhir.rest.server;
++
++import ca.uhn.fhir.context.FhirContext;
++import ca.uhn.fhir.model.api.Include;
++import ca.uhn.fhir.rest.annotation.IncludeParam;
++import ca.uhn.fhir.rest.annotation.Search;
++import ca.uhn.fhir.rest.api.EncodingEnum;
++import ca.uhn.fhir.test.utilities.server.RestfulServerExtension;
++import org.hl7.fhir.instance.model.api.IBaseResource;
++import org.hl7.fhir.dstu3.model.Bundle;
++import org.hl7.fhir.dstu3.model.Group;
++import org.hl7.fhir.dstu3.model.Observation;
++import org.hl7.fhir.dstu3.model.Organization;
++import org.hl7.fhir.dstu3.model.Patient;
++import org.hl7.fhir.dstu3.model.Practitioner;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.extension.RegisterExtension;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Set;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++class IncludeSelectionDstu3a7c3e19fTest {
++
++	private static final FhirContext ourCtx = FhirContext.forDstu3Cached();
++	private static List<IBaseResource> ourMatches = new ArrayList<>();
++
++	@RegisterExtension
++	static RestfulServerExtension ourServer = new RestfulServerExtension(ourCtx)
++			.registerProvider(new OrganizationProvider())
++			.registerProvider(new PatientProvider())
++			.registerProvider(new ObservationProvider())
++			.setDefaultResponseEncoding(EncodingEnum.JSON);
++
++	@AfterEach
++	void after() {
++		ourMatches = new ArrayList<>();
++	}
++
++	@Test
++	void plainIncludeStopsAtMatchesAndIterateIncludeFollowsTheChain() {
++		ourMatches = List.of(organizationChain());
++		Bundle plain = search("/Organization?_include=Organization:partof");
++		assertThat(includeIds(plain)).containsExactly("Organization/o2");
++
++		ourMatches = List.of(organizationChain());
++		Bundle iterate = search("/Organization?_include:iterate=Organization:partof");
++		assertThat(includeIds(iterate)).containsExactlyInAnyOrder("Organization/o2", "Organization/o3");
++	}
++
++	@Test
++	void targetTypeAndParameterTargetRestrictionAreHonoured() {
++		Practitioner practitioner = new Practitioner();
++		practitioner.setId("pr1");
++		Organization org = new Organization();
++		org.setId("gp");
++		Patient patient = new Patient();
++		patient.setId("p1");
++		patient.addGeneralPractitioner().setResource(practitioner);
++		patient.addGeneralPractitioner().setResource(org);
++		ourMatches = List.of(patient);
++		Bundle practitionersOnly = search("/Patient?_include=Patient:general-practitioner:Practitioner");
++		assertThat(includeIds(practitionersOnly)).containsExactly("Practitioner/pr1");
++
++		Group group = new Group();
++		group.setId("g1");
++		Observation groupObservation = new Observation();
++		groupObservation.setId("ob1");
++		groupObservation.getSubject().setResource(group);
++		Patient subject = new Patient();
++		subject.setId("p9");
++		Observation patientObservation = new Observation();
++		patientObservation.setId("ob2");
++		patientObservation.getSubject().setResource(subject);
++		ourMatches = List.of(groupObservation, patientObservation);
++		Bundle patientsOnly = search("/Observation?_include=Observation:patient");
++		assertThat(includeIds(patientsOnly)).containsExactly("Patient/p9");
++	}
++
++	private static Organization organizationChain() {
++		Organization o3 = new Organization();
++		o3.setId("o3");
++		Organization o2 = new Organization();
++		o2.setId("o2");
++		o2.getPartOf().setResource(o3);
++		Organization o1 = new Organization();
++		o1.setId("o1");
++		o1.getPartOf().setResource(o2);
++		return o1;
++	}
++
++	private static Bundle search(String theUrl) {
++		return ourServer.fhirRequest(theUrl).get().assertStatus(200).getBodyAsResource(Bundle.class);
++	}
++
++	private static List<String> includeIds(Bundle theBundle) {
++		List<String> retVal = new ArrayList<>();
++		for (Bundle.BundleEntryComponent next : theBundle.getEntry()) {
++			if (next.getSearch().getMode() == Bundle.SearchEntryMode.INCLUDE) {
++				retVal.add(next.getResource().getIdElement().toUnqualifiedVersionless().getValue());
++			}
++		}
++		return retVal;
++	}
++
++	private static <T extends IBaseResource> List<T> matchesOf(Class<T> theType) {
++		List<T> retVal = new ArrayList<>();
++		for (IBaseResource next : ourMatches) {
++			if (theType.isInstance(next)) {
++				retVal.add(theType.cast(next));
++			}
++		}
++		return retVal;
++	}
++
++	public static class OrganizationProvider implements IResourceProvider {
++		@Override
++		public Class<Organization> getResourceType() {
++			return Organization.class;
++		}
++
++		@Search
++		public List<Organization> search(@IncludeParam Set<Include> theIncludes) {
++			return matchesOf(Organization.class);
++		}
++	}
++
++	public static class PatientProvider implements IResourceProvider {
++		@Override
++		public Class<Patient> getResourceType() {
++			return Patient.class;
++		}
++
++		@Search
++		public List<Patient> search(@IncludeParam Set<Include> theIncludes) {
++			return matchesOf(Patient.class);
++		}
++	}
++
++	public static class ObservationProvider implements IResourceProvider {
++		@Override
++		public Class<Observation> getResourceType() {
++			return Observation.class;
++		}
++
++		@Search
++		public List<Observation> search(@IncludeParam Set<Include> theIncludes) {
++			return matchesOf(Observation.class);
++		}
++	}
++}
+diff --git a/hapi-fhir-structures-hl7org-dstu2/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionHl7OrgDstu2a7c3e19fTest.java b/hapi-fhir-structures-hl7org-dstu2/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionHl7OrgDstu2a7c3e19fTest.java
+new file mode 100644
+index 00000000..b021a33f
+--- /dev/null
++++ b/hapi-fhir-structures-hl7org-dstu2/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionHl7OrgDstu2a7c3e19fTest.java
+@@ -0,0 +1,129 @@
++package ca.uhn.fhir.rest.server;
++
++import ca.uhn.fhir.context.FhirContext;
++import ca.uhn.fhir.model.api.Include;
++import ca.uhn.fhir.rest.annotation.IncludeParam;
++import ca.uhn.fhir.rest.annotation.Search;
++import ca.uhn.fhir.rest.api.EncodingEnum;
++import ca.uhn.fhir.test.utilities.server.RestfulServerExtension;
++import org.hl7.fhir.instance.model.api.IBaseResource;
++import org.hl7.fhir.dstu2.model.Bundle;
++import org.hl7.fhir.dstu2.model.Organization;
++import org.hl7.fhir.dstu2.model.Patient;
++import org.hl7.fhir.dstu2.model.Practitioner;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.extension.RegisterExtension;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Set;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++class IncludeSelectionHl7OrgDstu2a7c3e19fTest {
++
++	private static final FhirContext ourCtx = FhirContext.forDstu2Hl7OrgCached();
++	private static List<IBaseResource> ourMatches = new ArrayList<>();
++
++	@RegisterExtension
++	static RestfulServerExtension ourServer = new RestfulServerExtension(ourCtx)
++			.registerProvider(new OrganizationProvider())
++			.registerProvider(new PatientProvider())
++			.setDefaultResponseEncoding(EncodingEnum.JSON);
++
++	@AfterEach
++	void after() {
++		ourMatches = new ArrayList<>();
++	}
++
++	@Test
++	void plainIncludeStopsAtMatchesAndIterateIncludeFollowsTheChain() {
++		ourMatches = List.of(organizationChain());
++		Bundle plain = search("/Organization?_include=Organization:partof");
++		assertThat(includeIds(plain)).containsExactly("Organization/o2");
++
++		ourMatches = List.of(organizationChain());
++		Bundle iterate = search("/Organization?_include:iterate=Organization:partof");
++		assertThat(includeIds(iterate)).containsExactlyInAnyOrder("Organization/o2", "Organization/o3");
++	}
++
++	@Test
++	void targetTypeLimitsTheIncludeToThatType() {
++		Practitioner practitioner = new Practitioner();
++		practitioner.setId("pr1");
++		Organization org = new Organization();
++		org.setId("gp");
++		Patient patient = new Patient();
++		patient.setId("p1");
++		patient.addCareProvider().setResource(practitioner);
++		patient.addCareProvider().setResource(org);
++		ourMatches = List.of(patient);
++		Bundle practitionersOnly = search("/Patient?_include=Patient:careprovider:Practitioner");
++		assertThat(includeIds(practitionersOnly)).containsExactly("Practitioner/pr1");
++
++		ourMatches = List.of(patient);
++		Bundle organizationsOnly = search("/Patient?_include=Patient:careprovider:Organization");
++		assertThat(includeIds(organizationsOnly)).containsExactly("Organization/gp");
++	}
++
++	private static Organization organizationChain() {
++		Organization o3 = new Organization();
++		o3.setId("o3");
++		Organization o2 = new Organization();
++		o2.setId("o2");
++		o2.getPartOf().setResource(o3);
++		Organization o1 = new Organization();
++		o1.setId("o1");
++		o1.getPartOf().setResource(o2);
++		return o1;
++	}
++
++	private static Bundle search(String theUrl) {
++		return ourServer.fhirRequest(theUrl).get().assertStatus(200).getBodyAsResource(Bundle.class);
++	}
++
++	private static List<String> includeIds(Bundle theBundle) {
++		List<String> retVal = new ArrayList<>();
++		for (Bundle.BundleEntryComponent next : theBundle.getEntry()) {
++			if (next.getSearch().getMode() == Bundle.SearchEntryMode.INCLUDE) {
++				retVal.add(next.getResource().getIdElement().toUnqualifiedVersionless().getValue());
++			}
++		}
++		return retVal;
++	}
++
++	private static <T extends IBaseResource> List<T> matchesOf(Class<T> theType) {
++		List<T> retVal = new ArrayList<>();
++		for (IBaseResource next : ourMatches) {
++			if (theType.isInstance(next)) {
++				retVal.add(theType.cast(next));
++			}
++		}
++		return retVal;
++	}
++
++	public static class OrganizationProvider implements IResourceProvider {
++		@Override
++		public Class<Organization> getResourceType() {
++			return Organization.class;
++		}
++
++		@Search
++		public List<Organization> search(@IncludeParam Set<Include> theIncludes) {
++			return matchesOf(Organization.class);
++		}
++	}
++
++	public static class PatientProvider implements IResourceProvider {
++		@Override
++		public Class<Patient> getResourceType() {
++			return Patient.class;
++		}
++
++		@Search
++		public List<Patient> search(@IncludeParam Set<Include> theIncludes) {
++			return matchesOf(Patient.class);
++		}
++	}
++}
+diff --git a/hapi-fhir-structures-r4/src/test/java/ca/uhn/fhir/rest/server/IncludeIdentityR4a7c3e19fTest.java b/hapi-fhir-structures-r4/src/test/java/ca/uhn/fhir/rest/server/IncludeIdentityR4a7c3e19fTest.java
+new file mode 100644
+index 00000000..479ea407
+--- /dev/null
++++ b/hapi-fhir-structures-r4/src/test/java/ca/uhn/fhir/rest/server/IncludeIdentityR4a7c3e19fTest.java
+@@ -0,0 +1,98 @@
++package ca.uhn.fhir.rest.server;
++
++import ca.uhn.fhir.context.FhirContext;
++import ca.uhn.fhir.model.api.Include;
++import ca.uhn.fhir.rest.annotation.IncludeParam;
++import ca.uhn.fhir.rest.annotation.Search;
++import ca.uhn.fhir.rest.api.EncodingEnum;
++import ca.uhn.fhir.test.utilities.server.RestfulServerExtension;
++import org.hl7.fhir.instance.model.api.IBaseResource;
++import org.hl7.fhir.r4.model.Bundle;
++import org.hl7.fhir.r4.model.Organization;
++import org.hl7.fhir.r4.model.Patient;
++import org.hl7.fhir.r4.model.Reference;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.extension.RegisterExtension;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Set;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++class IncludeIdentityR4a7c3e19fTest {
++
++	private static final FhirContext ourCtx = FhirContext.forR4Cached();
++	private static List<Patient> ourMatches = new ArrayList<>();
++
++	@RegisterExtension
++	static RestfulServerExtension ourServer = new RestfulServerExtension(ourCtx)
++			.registerProvider(new PatientProvider())
++			.setDefaultResponseEncoding(EncodingEnum.JSON);
++
++	@AfterEach
++	void after() {
++		ourMatches = new ArrayList<>();
++	}
++
++	@Test
++	void resourcesOfDifferentTypesSharingAnIdAreBothKept() {
++		Organization org = new Organization();
++		org.setId("x1");
++		Patient patient = new Patient();
++		patient.setId("x1");
++		patient.getManagingOrganization().setResource(org);
++		ourMatches = List.of(patient);
++
++		Bundle bundle = search("/Patient?_include=Patient:organization");
++
++		assertThat(ids(bundle, false)).containsExactly("Patient/x1");
++		assertThat(ids(bundle, true)).containsExactly("Organization/x1");
++	}
++
++	@Test
++	void matchReferencedThroughAnotherCopyIsNotRepeated() {
++		Patient p1 = new Patient();
++		p1.setId("Patient/p1");
++		Patient p1Copy = new Patient();
++		p1Copy.setId("p1");
++		Patient p2 = new Patient();
++		p2.setId("p2");
++		p2.addLink().setOther(new Reference(p1Copy));
++		ourMatches = List.of(p1, p2);
++
++		Bundle bundle = search("/Patient?_include=Patient:link");
++
++		assertThat(ids(bundle, false)).containsExactly("Patient/p1", "Patient/p2");
++		assertThat(ids(bundle, true)).isEmpty();
++	}
++
++	private static Bundle search(String theUrl) {
++		return ourServer.fhirRequest(theUrl).get().assertStatus(200).getBodyAsResource(Bundle.class);
++	}
++
++	private static List<String> ids(Bundle theBundle, boolean theIncluded) {
++		List<String> retVal = new ArrayList<>();
++		for (Bundle.BundleEntryComponent next : theBundle.getEntry()) {
++			boolean included = next.getSearch().getMode() == Bundle.SearchEntryMode.INCLUDE;
++			if (included == theIncluded) {
++				retVal.add(next.getResource().getIdElement().toUnqualifiedVersionless().getValue());
++			}
++		}
++		return retVal;
++	}
++
++	public static class PatientProvider implements IResourceProvider {
++
++		@Override
++		public Class<Patient> getResourceType() {
++			return Patient.class;
++		}
++
++		@Search
++		public List<Patient> search(@IncludeParam Set<Include> theIncludes) {
++			return ourMatches;
++		}
++	}
++}
+diff --git a/hapi-fhir-structures-r4/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionR4a7c3e19fTest.java b/hapi-fhir-structures-r4/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionR4a7c3e19fTest.java
+new file mode 100644
+index 00000000..c4896b83
+--- /dev/null
++++ b/hapi-fhir-structures-r4/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionR4a7c3e19fTest.java
+@@ -0,0 +1,549 @@
++package ca.uhn.fhir.rest.server;
++
++import ca.uhn.fhir.context.FhirContext;
++import ca.uhn.fhir.model.api.Include;
++import ca.uhn.fhir.rest.annotation.IncludeParam;
++import ca.uhn.fhir.rest.annotation.Search;
++import ca.uhn.fhir.rest.api.EncodingEnum;
++import ca.uhn.fhir.test.utilities.server.RestfulServerExtension;
++import org.hl7.fhir.instance.model.api.IBaseResource;
++import org.hl7.fhir.r4.model.Bundle;
++import org.hl7.fhir.r4.model.Device;
++import org.hl7.fhir.r4.model.Endpoint;
++import org.hl7.fhir.r4.model.Group;
++import org.hl7.fhir.r4.model.Medication;
++import org.hl7.fhir.r4.model.MedicationRequest;
++import org.hl7.fhir.r4.model.Observation;
++import org.hl7.fhir.r4.model.Organization;
++import org.hl7.fhir.r4.model.Patient;
++import org.hl7.fhir.r4.model.Practitioner;
++import org.hl7.fhir.r4.model.Reference;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.extension.RegisterExtension;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Set;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++class IncludeSelectionR4a7c3e19fTest {
++
++	private static final FhirContext ourCtx = FhirContext.forR4Cached();
++	private static List<IBaseResource> ourMatches = new ArrayList<>();
++
++	@RegisterExtension
++	static RestfulServerExtension ourServer = new RestfulServerExtension(ourCtx)
++			.registerProvider(new OrganizationProvider())
++			.registerProvider(new PatientProvider())
++			.registerProvider(new ObservationProvider())
++			.registerProvider(new MedicationRequestProvider())
++			.withPagingProvider(new FifoMemoryPagingProvider(100))
++			.setDefaultResponseEncoding(EncodingEnum.JSON);
++
++	@AfterEach
++	void after() {
++		ourMatches = new ArrayList<>();
++	}
++
++	@Test
++	void plainIncludeIsAppliedToMatchesOnly() {
++		Organization[] orgs = organizationChain("o", 3, false);
++		ourMatches = List.of(orgs[0]);
++
++		Bundle bundle = search("/Organization?_include=Organization:partof");
++
++		assertThat(matchIds(bundle)).containsExactly("Organization/o1");
++		assertThat(includeIds(bundle)).containsExactlyInAnyOrder("Organization/o2");
++	}
++
++	@Test
++	void plainIncludeIsAppliedToEveryMatchAndNeverRepeatsAMatch() {
++		Organization[] orgs = organizationChain("o", 4, false);
++		ourMatches = List.of(orgs[0], orgs[1]);
++
++		Bundle bundle = search("/Organization?_include=Organization:partof");
++
++		assertThat(matchIds(bundle)).containsExactly("Organization/o1", "Organization/o2");
++		assertThat(includeIds(bundle)).containsExactlyInAnyOrder("Organization/o3");
++		assertThat(allIds(bundle)).doesNotHaveDuplicates();
++	}
++
++	@Test
++	void iterateIncludeFollowsToTheEndWhilePlainIncludeDoesNot() {
++		Organization[] orgs = organizationChain("o", 4, true);
++		ourMatches = List.of(orgs[0]);
++
++		Bundle bundle = search("/Organization?_include:iterate=Organization:partof&_include=Organization:endpoint");
++
++		assertThat(includeIds(bundle))
++				.containsExactlyInAnyOrder("Organization/o2", "Organization/o3", "Organization/o4", "Endpoint/o1-ep");
++	}
++
++	@Test
++	void recurseQualifierIsTreatedAsIterate() {
++		Organization[] orgs = organizationChain("o", 4, true);
++		ourMatches = List.of(orgs[0]);
++
++		Bundle bundle = search("/Organization?_include:recurse=Organization:partof&_include=Organization:endpoint");
++
++		assertThat(includeIds(bundle))
++				.containsExactlyInAnyOrder("Organization/o2", "Organization/o3", "Organization/o4", "Endpoint/o1-ep");
++	}
++
++	@Test
++	void plainIncludeIsNotAppliedToIncludedResources() {
++		Organization[] orgs = organizationChain("o", 3, false);
++		Patient patient = new Patient();
++		patient.setId("p1");
++		patient.getManagingOrganization().setResource(orgs[0]);
++		ourMatches = List.of(patient);
++
++		Bundle bundle = search("/Patient?_include=Patient:organization&_include=Organization:partof");
++
++		assertThat(includeIds(bundle)).containsExactlyInAnyOrder("Organization/o1");
++	}
++
++	@Test
++	void iterateIncludeIsAppliedToResourcesAddedByAPlainInclude() {
++		Patient p3 = patientWithOrganization("p3", "org3");
++		Patient p2 = patientWithOrganization("p2", "org2");
++		p2.addLink().setOther(new Reference(p3));
++		Patient p1 = patientWithOrganization("p1", "org1");
++		p1.addLink().setOther(new Reference(p2));
++		ourMatches = List.of(p1);
++
++		Bundle bundle = search("/Patient?_include=Patient:link&_include:iterate=Patient:organization");
++
++		assertThat(includeIds(bundle))
++				.containsExactlyInAnyOrder("Patient/p2", "Organization/org1", "Organization/org2");
++	}
++
++	@Test
++	void plainIncludeForAnotherSourceTypeAddsNothingAlongsideIterate() {
++		Organization[] gpOrgs = organizationChain("g", 3, true);
++		Practitioner practitioner = new Practitioner();
++		practitioner.setId("pr1");
++		Patient patient = new Patient();
++		patient.setId("p1");
++		patient.addGeneralPractitioner().setResource(practitioner);
++		patient.addGeneralPractitioner().setResource(gpOrgs[0]);
++		ourMatches = List.of(patient);
++
++		Bundle bundle = search(
++				"/Patient?_include=Patient:general-practitioner&_include:iterate=Organization:partof&_include=Organization:endpoint");
++
++		assertThat(includeIds(bundle))
++				.containsExactlyInAnyOrder(
++						"Practitioner/pr1", "Organization/g1", "Organization/g2", "Organization/g3");
++	}
++
++	@Test
++	void iterateStopsOnACycleWithoutRepeatingTheMatch() {
++		Organization o1 = new Organization();
++		o1.setId("o1");
++		Organization o2 = new Organization();
++		o2.setId("o2");
++		o1.getPartOf().setResource(o2);
++		o2.getPartOf().setResource(o1);
++		ourMatches = List.of(o1);
++
++		Bundle bundle = search("/Organization?_include:iterate=Organization:partof");
++
++		assertThat(allIds(bundle)).containsExactlyInAnyOrder("Organization/o1", "Organization/o2");
++		assertThat(includeIds(bundle)).containsExactly("Organization/o2");
++	}
++
++	@Test
++	void containedResourceOfAnIncludedResourceIsNotIncluded() {
++		Organization o2 = new Organization();
++		o2.setId("o2");
++		Endpoint contained = new Endpoint();
++		contained.setId("ep");
++		o2.getContained().add(contained);
++		o2.addEndpoint(new Reference(contained));
++		Organization o1 = new Organization();
++		o1.setId("o1");
++		o1.getPartOf().setResource(o2);
++		ourMatches = List.of(o1);
++
++		Bundle bundle =
++				search("/Organization?_include:iterate=Organization:partof&_include:iterate=Organization:endpoint");
++
++		assertThat(includeIds(bundle)).containsExactly("Organization/o2");
++	}
++
++	@Test
++	void pagingKeepsIterateAndPlainIncludesOnEveryPage() {
++		ourMatches = List.of(
++				organizationChain("a", 3, true)[0],
++				organizationChain("b", 3, true)[0],
++				organizationChain("c", 3, true)[0]);
++
++		Bundle page = search("/Organization?_count=1&_include:iterate=Organization:partof&_include=Organization:endpoint");
++		assertPage(page, "a");
++		page = next(page);
++		assertPage(page, "b");
++		page = next(page);
++		assertPage(page, "c");
++	}
++
++	@Test
++	void pagingKeepsRecurseIncludesOnEveryPage() {
++		ourMatches = List.of(
++				organizationChain("a", 3, true)[0],
++				organizationChain("b", 3, true)[0],
++				organizationChain("c", 3, true)[0]);
++
++		Bundle page = search("/Organization?_count=1&_include:recurse=Organization:partof&_include=Organization:endpoint");
++		assertPage(page, "a");
++		page = next(page);
++		assertPage(page, "b");
++		page = next(page);
++		assertPage(page, "c");
++	}
++
++	@Test
++	void pagingKeepsPlainIncludesPlainOnEveryPage() {
++		ourMatches = List.of(
++				organizationChain("a", 3, false)[0],
++				organizationChain("b", 3, false)[0],
++				organizationChain("c", 3, false)[0]);
++
++		Bundle page = search("/Organization?_count=1&_include=Organization:partof");
++		assertThat(includeIds(page)).containsExactly("Organization/a2");
++		page = next(page);
++		assertThat(includeIds(page)).containsExactly("Organization/b2");
++		page = next(page);
++		assertThat(includeIds(page)).containsExactly("Organization/c2");
++	}
++
++	@Test
++	void targetTypeLimitsIncludeToPractitioner() {
++		ourMatches = List.of(patientWithEverything());
++
++		Bundle bundle = search("/Patient?_include=Patient:general-practitioner:Practitioner");
++
++		assertThat(includeIds(bundle)).containsExactly("Practitioner/pr1");
++	}
++
++	@Test
++	void targetTypeLimitsIncludeToOrganization() {
++		ourMatches = List.of(patientWithEverything());
++
++		Bundle bundle = search("/Patient?_include=Patient:general-practitioner:Organization");
++
++		assertThat(includeIds(bundle)).containsExactly("Organization/gp");
++	}
++
++	@Test
++	void targetTypeTheParameterCannotReturnMatchesNothing() {
++		ourMatches = List.of(patientWithEverything());
++
++		Bundle bundle = search(
++				"/Patient?_include=Patient:organization:Practitioner&_include=Patient:general-practitioner:Practitioner");
++
++		assertThat(includeIds(bundle)).containsExactly("Practitioner/pr1");
++	}
++
++	@Test
++	void targetTypeOnIterateInclude() {
++		Organization[] orgs = organizationChain("o", 3, false);
++		Patient patient = new Patient();
++		patient.setId("p1");
++		patient.getManagingOrganization().setResource(orgs[0]);
++		ourMatches = List.of(patient);
++
++		Bundle bundle =
++				search("/Patient?_include=Patient:organization&_include:iterate=Organization:partof:Organization");
++
++		assertThat(includeIds(bundle))
++				.containsExactlyInAnyOrder("Organization/o1", "Organization/o2", "Organization/o3");
++	}
++
++	@Test
++	void parameterTypeRestrictionExcludesOtherTargetTypes() {
++		ourMatches = observations();
++
++		Bundle bundle = search("/Observation?_include=Observation:patient");
++
++		assertThat(includeIds(bundle)).containsExactly("Patient/p9");
++	}
++
++	@Test
++	void targetTypeOnMultiTypeParameter() {
++		ourMatches = observations();
++		Bundle patientsOnly = search("/Observation?_include=Observation:subject:Patient");
++		assertThat(includeIds(patientsOnly)).containsExactly("Patient/p9");
++
++		ourMatches = observations();
++		Bundle groupsOnly = search("/Observation?_include=Observation:subject:Group");
++		assertThat(includeIds(groupsOnly)).containsExactly("Group/g1");
++
++		ourMatches = observations();
++		Bundle everySubject = search("/Observation?_include=Observation:subject");
++		assertThat(includeIds(everySubject)).containsExactlyInAnyOrder("Patient/p9", "Group/g1");
++	}
++
++	@Test
++	void choiceElementParameterIncludesReferencedResource() {
++		ourMatches = medicationRequests();
++
++		Bundle bundle = search("/MedicationRequest?_include=MedicationRequest:medication");
++
++		assertThat(includeIds(bundle)).containsExactly("Medication/m1");
++	}
++
++	@Test
++	void choiceElementParameterWithTargetType() {
++		ourMatches = medicationRequests();
++
++		Bundle bundle = search("/MedicationRequest?_include=MedicationRequest:medication:Medication");
++
++		assertThat(includeIds(bundle)).containsExactly("Medication/m1");
++	}
++
++	@Test
++	void wildcardParameterSelectsEveryReferenceSearchParameter() {
++		ourMatches = List.of(patientWithEverything());
++
++		Bundle bundle = search("/Patient?_include=Patient:*");
++
++		assertThat(includeIds(bundle))
++				.containsExactlyInAnyOrder(
++						"Organization/o1", "Practitioner/pr1", "Organization/gp", "Patient/p2");
++	}
++
++	@Test
++	void wildcardParameterWithTargetType() {
++		ourMatches = List.of(patientWithEverything());
++
++		Bundle bundle = search("/Patient?_include=Patient:*:Organization");
++
++		assertThat(includeIds(bundle)).containsExactlyInAnyOrder("Organization/o1", "Organization/gp");
++	}
++
++	@Test
++	void bareWildcardIncludesEveryReferenceAndOnlyIteratesWhenAsked() {
++		ourMatches = List.of(patientWithEverything());
++		Bundle plain = search("/Patient?_include=*");
++		assertThat(includeIds(plain))
++				.containsExactlyInAnyOrder(
++						"Organization/o1", "Practitioner/pr1", "Organization/gp", "Patient/p2", "Device/d1");
++
++		ourMatches = List.of(patientWithEverything());
++		Bundle iterate = search("/Patient?_include:iterate=*");
++		assertThat(includeIds(iterate))
++				.containsExactlyInAnyOrder(
++						"Organization/o1",
++						"Organization/o2",
++						"Practitioner/pr1",
++						"Organization/gp",
++						"Patient/p2",
++						"Device/d1");
++	}
++
++	@Test
++	void resourceReferencedFromSeveralMatchesIsIncludedOnce() {
++		Organization parent = new Organization();
++		parent.setId("parent");
++		List<IBaseResource> matches = new ArrayList<>();
++		for (String id : List.of("p1", "p2")) {
++			Organization org = new Organization();
++			org.setId("shared");
++			org.getPartOf().setResource(parent);
++			Patient patient = new Patient();
++			patient.setId(id);
++			patient.getManagingOrganization().setResource(org);
++			matches.add(patient);
++		}
++		ourMatches = matches;
++
++		Bundle bundle = search("/Patient?_include=Patient:organization&_include=Organization:partof");
++
++		assertThat(includeIds(bundle)).containsExactly("Organization/shared");
++	}
++
++	private static Bundle search(String theUrl) {
++		return ourServer.fhirRequest(theUrl).get().assertStatus(200).getBodyAsResource(Bundle.class);
++	}
++
++	private static Bundle next(Bundle theBundle) {
++		String nextUrl = theBundle.getLink(Bundle.LINK_NEXT).getUrl();
++		return ourServer
++				.fhirRequestToUrl(nextUrl)
++				.get()
++				.assertStatus(200)
++				.getBodyAsResource(Bundle.class);
++	}
++
++	private static void assertPage(Bundle thePage, String thePrefix) {
++		assertThat(matchIds(thePage)).containsExactly("Organization/" + thePrefix + "1");
++		assertThat(includeIds(thePage))
++				.containsExactlyInAnyOrder(
++						"Organization/" + thePrefix + "2",
++						"Organization/" + thePrefix + "3",
++						"Endpoint/" + thePrefix + "1-ep");
++	}
++
++	private static List<String> matchIds(Bundle theBundle) {
++		List<String> retVal = new ArrayList<>();
++		for (Bundle.BundleEntryComponent next : theBundle.getEntry()) {
++			if (next.getSearch().getMode() != Bundle.SearchEntryMode.INCLUDE) {
++				retVal.add(idOf(next));
++			}
++		}
++		return retVal;
++	}
++
++	private static List<String> includeIds(Bundle theBundle) {
++		List<String> retVal = new ArrayList<>();
++		for (Bundle.BundleEntryComponent next : theBundle.getEntry()) {
++			if (next.getSearch().getMode() == Bundle.SearchEntryMode.INCLUDE) {
++				retVal.add(idOf(next));
++			}
++		}
++		return retVal;
++	}
++
++	private static List<String> allIds(Bundle theBundle) {
++		List<String> retVal = new ArrayList<>();
++		for (Bundle.BundleEntryComponent next : theBundle.getEntry()) {
++			retVal.add(idOf(next));
++		}
++		return retVal;
++	}
++
++	private static String idOf(Bundle.BundleEntryComponent theEntry) {
++		return theEntry.getResource().getIdElement().toUnqualifiedVersionless().getValue();
++	}
++
++	private static Organization[] organizationChain(String thePrefix, int theLength, boolean theWithEndpoints) {
++		Organization[] retVal = new Organization[theLength];
++		for (int i = theLength - 1; i >= 0; i--) {
++			Organization org = new Organization();
++			org.setId(thePrefix + (i + 1));
++			if (theWithEndpoints) {
++				Endpoint endpoint = new Endpoint();
++				endpoint.setId(thePrefix + (i + 1) + "-ep");
++				org.addEndpoint(new Reference(endpoint));
++			}
++			if (i < theLength - 1) {
++				org.getPartOf().setResource(retVal[i + 1]);
++			}
++			retVal[i] = org;
++		}
++		return retVal;
++	}
++
++	private static Patient patientWithOrganization(String thePatientId, String theOrganizationId) {
++		Organization org = new Organization();
++		org.setId(theOrganizationId);
++		Patient patient = new Patient();
++		patient.setId(thePatientId);
++		patient.getManagingOrganization().setResource(org);
++		return patient;
++	}
++
++	private static Patient patientWithEverything() {
++		Organization[] orgs = organizationChain("o", 2, false);
++		Practitioner practitioner = new Practitioner();
++		practitioner.setId("pr1");
++		Organization gpOrg = new Organization();
++		gpOrg.setId("gp");
++		Patient other = new Patient();
++		other.setId("p2");
++		Device device = new Device();
++		device.setId("d1");
++		Patient patient = new Patient();
++		patient.setId("p1");
++		patient.getManagingOrganization().setResource(orgs[0]);
++		patient.addGeneralPractitioner().setResource(practitioner);
++		patient.addGeneralPractitioner().setResource(gpOrg);
++		patient.addLink().setOther(new Reference(other));
++		patient.addExtension().setUrl("http://example.org/device").setValue(new Reference(device));
++		return patient;
++	}
++
++	private static List<IBaseResource> observations() {
++		Group group = new Group();
++		group.setId("g1");
++		Observation groupObservation = new Observation();
++		groupObservation.setId("ob1");
++		groupObservation.getSubject().setResource(group);
++		Patient patient = new Patient();
++		patient.setId("p9");
++		Observation patientObservation = new Observation();
++		patientObservation.setId("ob2");
++		patientObservation.getSubject().setResource(patient);
++		return List.of(groupObservation, patientObservation);
++	}
++
++	private static List<IBaseResource> medicationRequests() {
++		Medication medication = new Medication();
++		medication.setId("m1");
++		MedicationRequest request = new MedicationRequest();
++		request.setId("mr1");
++		request.setMedication(new Reference(medication));
++		return List.of(request);
++	}
++
++	private static <T extends IBaseResource> List<T> matchesOf(Class<T> theType) {
++		List<T> retVal = new ArrayList<>();
++		for (IBaseResource next : ourMatches) {
++			if (theType.isInstance(next)) {
++				retVal.add(theType.cast(next));
++			}
++		}
++		return retVal;
++	}
++
++	public static class OrganizationProvider implements IResourceProvider {
++		@Override
++		public Class<Organization> getResourceType() {
++			return Organization.class;
++		}
++
++		@Search
++		public List<Organization> search(@IncludeParam Set<Include> theIncludes) {
++			return matchesOf(Organization.class);
++		}
++	}
++
++	public static class PatientProvider implements IResourceProvider {
++		@Override
++		public Class<Patient> getResourceType() {
++			return Patient.class;
++		}
++
++		@Search
++		public List<Patient> search(@IncludeParam Set<Include> theIncludes) {
++			return matchesOf(Patient.class);
++		}
++	}
++
++	public static class ObservationProvider implements IResourceProvider {
++		@Override
++		public Class<Observation> getResourceType() {
++			return Observation.class;
++		}
++
++		@Search
++		public List<Observation> search(@IncludeParam Set<Include> theIncludes) {
++			return matchesOf(Observation.class);
++		}
++	}
++
++	public static class MedicationRequestProvider implements IResourceProvider {
++		@Override
++		public Class<MedicationRequest> getResourceType() {
++			return MedicationRequest.class;
++		}
++
++		@Search
++		public List<MedicationRequest> search(@IncludeParam Set<Include> theIncludes) {
++			return matchesOf(MedicationRequest.class);
++		}
++	}
++}
+diff --git a/hapi-fhir-structures-r4b/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionR4Ba7c3e19fTest.java b/hapi-fhir-structures-r4b/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionR4Ba7c3e19fTest.java
+new file mode 100644
+index 00000000..a19e9a25
+--- /dev/null
++++ b/hapi-fhir-structures-r4b/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionR4Ba7c3e19fTest.java
+@@ -0,0 +1,154 @@
++package ca.uhn.fhir.rest.server;
++
++import ca.uhn.fhir.context.FhirContext;
++import ca.uhn.fhir.model.api.Include;
++import ca.uhn.fhir.rest.annotation.IncludeParam;
++import ca.uhn.fhir.rest.annotation.Search;
++import ca.uhn.fhir.rest.api.EncodingEnum;
++import ca.uhn.fhir.test.utilities.server.RestfulServerExtension;
++import org.hl7.fhir.instance.model.api.IBaseResource;
++import org.hl7.fhir.r4b.model.Bundle;
++import org.hl7.fhir.r4b.model.Group;
++import org.hl7.fhir.r4b.model.Observation;
++import org.hl7.fhir.r4b.model.Organization;
++import org.hl7.fhir.r4b.model.Patient;
++import org.hl7.fhir.r4b.model.Practitioner;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.extension.RegisterExtension;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Set;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++class IncludeSelectionR4Ba7c3e19fTest {
++
++	private static final FhirContext ourCtx = FhirContext.forR4BCached();
++	private static List<IBaseResource> ourMatches = new ArrayList<>();
++
++	@RegisterExtension
++	static RestfulServerExtension ourServer = new RestfulServerExtension(ourCtx)
++			.registerProvider(new OrganizationProvider())
++			.registerProvider(new PatientProvider())
++			.registerProvider(new ObservationProvider())
++			.setDefaultResponseEncoding(EncodingEnum.JSON);
++
++	@AfterEach
++	void after() {
++		ourMatches = new ArrayList<>();
++	}
++
++	@Test
++	void plainIncludeStopsAtMatchesAndIterateIncludeFollowsTheChain() {
++		ourMatches = List.of(organizationChain());
++		Bundle plain = search("/Organization?_include=Organization:partof");
++		assertThat(includeIds(plain)).containsExactly("Organization/o2");
++
++		ourMatches = List.of(organizationChain());
++		Bundle iterate = search("/Organization?_include:iterate=Organization:partof");
++		assertThat(includeIds(iterate)).containsExactlyInAnyOrder("Organization/o2", "Organization/o3");
++	}
++
++	@Test
++	void targetTypeAndParameterTargetRestrictionAreHonoured() {
++		Practitioner practitioner = new Practitioner();
++		practitioner.setId("pr1");
++		Organization org = new Organization();
++		org.setId("gp");
++		Patient patient = new Patient();
++		patient.setId("p1");
++		patient.addGeneralPractitioner().setResource(practitioner);
++		patient.addGeneralPractitioner().setResource(org);
++		ourMatches = List.of(patient);
++		Bundle practitionersOnly = search("/Patient?_include=Patient:general-practitioner:Practitioner");
++		assertThat(includeIds(practitionersOnly)).containsExactly("Practitioner/pr1");
++
++		Group group = new Group();
++		group.setId("g1");
++		Observation groupObservation = new Observation();
++		groupObservation.setId("ob1");
++		groupObservation.getSubject().setResource(group);
++		Patient subject = new Patient();
++		subject.setId("p9");
++		Observation patientObservation = new Observation();
++		patientObservation.setId("ob2");
++		patientObservation.getSubject().setResource(subject);
++		ourMatches = List.of(groupObservation, patientObservation);
++		Bundle patientsOnly = search("/Observation?_include=Observation:patient");
++		assertThat(includeIds(patientsOnly)).containsExactly("Patient/p9");
++	}
++
++	private static Organization organizationChain() {
++		Organization o3 = new Organization();
++		o3.setId("o3");
++		Organization o2 = new Organization();
++		o2.setId("o2");
++		o2.getPartOf().setResource(o3);
++		Organization o1 = new Organization();
++		o1.setId("o1");
++		o1.getPartOf().setResource(o2);
++		return o1;
++	}
++
++	private static Bundle search(String theUrl) {
++		return ourServer.fhirRequest(theUrl).get().assertStatus(200).getBodyAsResource(Bundle.class);
++	}
++
++	private static List<String> includeIds(Bundle theBundle) {
++		List<String> retVal = new ArrayList<>();
++		for (Bundle.BundleEntryComponent next : theBundle.getEntry()) {
++			if (next.getSearch().getMode() == Bundle.SearchEntryMode.INCLUDE) {
++				retVal.add(next.getResource().getIdElement().toUnqualifiedVersionless().getValue());
++			}
++		}
++		return retVal;
++	}
++
++	private static <T extends IBaseResource> List<T> matchesOf(Class<T> theType) {
++		List<T> retVal = new ArrayList<>();
++		for (IBaseResource next : ourMatches) {
++			if (theType.isInstance(next)) {
++				retVal.add(theType.cast(next));
++			}
++		}
++		return retVal;
++	}
++
++	public static class OrganizationProvider implements IResourceProvider {
++		@Override
++		public Class<Organization> getResourceType() {
++			return Organization.class;
++		}
++
++		@Search
++		public List<Organization> search(@IncludeParam Set<Include> theIncludes) {
++			return matchesOf(Organization.class);
++		}
++	}
++
++	public static class PatientProvider implements IResourceProvider {
++		@Override
++		public Class<Patient> getResourceType() {
++			return Patient.class;
++		}
++
++		@Search
++		public List<Patient> search(@IncludeParam Set<Include> theIncludes) {
++			return matchesOf(Patient.class);
++		}
++	}
++
++	public static class ObservationProvider implements IResourceProvider {
++		@Override
++		public Class<Observation> getResourceType() {
++			return Observation.class;
++		}
++
++		@Search
++		public List<Observation> search(@IncludeParam Set<Include> theIncludes) {
++			return matchesOf(Observation.class);
++		}
++	}
++}
+diff --git a/hapi-fhir-structures-r5/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionR5a7c3e19fTest.java b/hapi-fhir-structures-r5/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionR5a7c3e19fTest.java
+new file mode 100644
+index 00000000..1631ac31
+--- /dev/null
++++ b/hapi-fhir-structures-r5/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionR5a7c3e19fTest.java
+@@ -0,0 +1,154 @@
++package ca.uhn.fhir.rest.server;
++
++import ca.uhn.fhir.context.FhirContext;
++import ca.uhn.fhir.model.api.Include;
++import ca.uhn.fhir.rest.annotation.IncludeParam;
++import ca.uhn.fhir.rest.annotation.Search;
++import ca.uhn.fhir.rest.api.EncodingEnum;
++import ca.uhn.fhir.test.utilities.server.RestfulServerExtension;
++import org.hl7.fhir.instance.model.api.IBaseResource;
++import org.hl7.fhir.r5.model.Bundle;
++import org.hl7.fhir.r5.model.Group;
++import org.hl7.fhir.r5.model.Observation;
++import org.hl7.fhir.r5.model.Organization;
++import org.hl7.fhir.r5.model.Patient;
++import org.hl7.fhir.r5.model.Practitioner;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.extension.RegisterExtension;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Set;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++class IncludeSelectionR5a7c3e19fTest {
++
++	private static final FhirContext ourCtx = FhirContext.forR5Cached();
++	private static List<IBaseResource> ourMatches = new ArrayList<>();
++
++	@RegisterExtension
++	static RestfulServerExtension ourServer = new RestfulServerExtension(ourCtx)
++			.registerProvider(new OrganizationProvider())
++			.registerProvider(new PatientProvider())
++			.registerProvider(new ObservationProvider())
++			.setDefaultResponseEncoding(EncodingEnum.JSON);
++
++	@AfterEach
++	void after() {
++		ourMatches = new ArrayList<>();
++	}
++
++	@Test
++	void plainIncludeStopsAtMatchesAndIterateIncludeFollowsTheChain() {
++		ourMatches = List.of(organizationChain());
++		Bundle plain = search("/Organization?_include=Organization:partof");
++		assertThat(includeIds(plain)).containsExactly("Organization/o2");
++
++		ourMatches = List.of(organizationChain());
++		Bundle iterate = search("/Organization?_include:iterate=Organization:partof");
++		assertThat(includeIds(iterate)).containsExactlyInAnyOrder("Organization/o2", "Organization/o3");
++	}
++
++	@Test
++	void targetTypeAndParameterTargetRestrictionAreHonoured() {
++		Practitioner practitioner = new Practitioner();
++		practitioner.setId("pr1");
++		Organization org = new Organization();
++		org.setId("gp");
++		Patient patient = new Patient();
++		patient.setId("p1");
++		patient.addGeneralPractitioner().setResource(practitioner);
++		patient.addGeneralPractitioner().setResource(org);
++		ourMatches = List.of(patient);
++		Bundle practitionersOnly = search("/Patient?_include=Patient:general-practitioner:Practitioner");
++		assertThat(includeIds(practitionersOnly)).containsExactly("Practitioner/pr1");
++
++		Group group = new Group();
++		group.setId("g1");
++		Observation groupObservation = new Observation();
++		groupObservation.setId("ob1");
++		groupObservation.getSubject().setResource(group);
++		Patient subject = new Patient();
++		subject.setId("p9");
++		Observation patientObservation = new Observation();
++		patientObservation.setId("ob2");
++		patientObservation.getSubject().setResource(subject);
++		ourMatches = List.of(groupObservation, patientObservation);
++		Bundle patientsOnly = search("/Observation?_include=Observation:patient");
++		assertThat(includeIds(patientsOnly)).containsExactly("Patient/p9");
++	}
++
++	private static Organization organizationChain() {
++		Organization o3 = new Organization();
++		o3.setId("o3");
++		Organization o2 = new Organization();
++		o2.setId("o2");
++		o2.getPartOf().setResource(o3);
++		Organization o1 = new Organization();
++		o1.setId("o1");
++		o1.getPartOf().setResource(o2);
++		return o1;
++	}
++
++	private static Bundle search(String theUrl) {
++		return ourServer.fhirRequest(theUrl).get().assertStatus(200).getBodyAsResource(Bundle.class);
++	}
++
++	private static List<String> includeIds(Bundle theBundle) {
++		List<String> retVal = new ArrayList<>();
++		for (Bundle.BundleEntryComponent next : theBundle.getEntry()) {
++			if (next.getSearch().getMode() == Bundle.SearchEntryMode.INCLUDE) {
++				retVal.add(next.getResource().getIdElement().toUnqualifiedVersionless().getValue());
++			}
++		}
++		return retVal;
++	}
++
++	private static <T extends IBaseResource> List<T> matchesOf(Class<T> theType) {
++		List<T> retVal = new ArrayList<>();
++		for (IBaseResource next : ourMatches) {
++			if (theType.isInstance(next)) {
++				retVal.add(theType.cast(next));
++			}
++		}
++		return retVal;
++	}
++
++	public static class OrganizationProvider implements IResourceProvider {
++		@Override
++		public Class<Organization> getResourceType() {
++			return Organization.class;
++		}
++
++		@Search
++		public List<Organization> search(@IncludeParam Set<Include> theIncludes) {
++			return matchesOf(Organization.class);
++		}
++	}
++
++	public static class PatientProvider implements IResourceProvider {
++		@Override
++		public Class<Patient> getResourceType() {
++			return Patient.class;
++		}
++
++		@Search
++		public List<Patient> search(@IncludeParam Set<Include> theIncludes) {
++			return matchesOf(Patient.class);
++		}
++	}
++
++	public static class ObservationProvider implements IResourceProvider {
++		@Override
++		public Class<Observation> getResourceType() {
++			return Observation.class;
++		}
++
++		@Search
++		public List<Observation> search(@IncludeParam Set<Include> theIncludes) {
++			return matchesOf(Observation.class);
++		}
++	}
++}
+diff --git a/test.sh b/test.sh
+new file mode 100755
+index 00000000..0f32a72b
+--- /dev/null
++++ b/test.sh
+@@ -0,0 +1,230 @@
++#!/bin/bash
++set -u
++
++mode=""
++out=""
++while [ $# -gt 0 ]; do
++	case "$1" in
++		--output_path)
++			out="${2:-}"
++			if [ $# -ge 2 ]; then shift 2; else shift; fi
++			;;
++		--output_path=*)
++			out="${1#--output_path=}"
++			shift
++			;;
++		base|new)
++			mode="$1"
++			shift
++			;;
++		*)
++			shift
++			;;
++	esac
++done
++[ -n "$mode" ] || mode="new"
++
++root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
++[ -n "$out" ] || out="$root/junit-$mode.xml"
++case "$out" in
++	/*) ;;
++	*) out="$PWD/$out" ;;
++esac
++mkdir -p "$(dirname "$out")"
++
++export LC_ALL=C.UTF-8 LANG=C.UTF-8 TZ=UTC
++export TMPDIR="${TMPDIR:-/tmp}"
++export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
++[ -d "$TMPDIR" ] && [ -w "$TMPDIR" ] || export TMPDIR=/tmp
++
++modules="hapi-fhir-base,hapi-fhir-server,hapi-fhir-structures-dstu2,hapi-fhir-structures-hl7org-dstu2,hapi-fhir-structures-dstu2.1,hapi-fhir-structures-dstu3,hapi-fhir-structures-r4,hapi-fhir-structures-r4b,hapi-fhir-structures-r5"
++new_tests="IncludeSelectionR4a7c3e19fTest,IncludeSelectionR5a7c3e19fTest,IncludeSelectionR4Ba7c3e19fTest,IncludeSelectionDstu3a7c3e19fTest,IncludeSelectionDstu21a7c3e19fTest,IncludeSelectionHl7OrgDstu2a7c3e19fTest,IncludeSelectionDstu2a7c3e19fTest"
++new_expected=36
++
++if [ "$mode" = "new" ]; then
++	tests="$new_tests"
++	expected="$new_expected"
++else
++	tests="!IncludeSelection*a7c3e19fTest,!BundleUtilTest*,!ConsentInterceptorTest*,!FhirResourceSerializerTest*,!JsonDateSerializerDeserializerTest*,!MultiDelegateConsentServiceTest*,!RuleBuilderTest*,!RuleBulkExportImplTest*,!StringParamTest*"
++	expected=6000
++fi
++
++m2=""
++for candidate in "${HAPI_M2:-}" /opt/m2 "${HOME:-/nonexistent}/.m2/repository"; do
++	if [ -n "$candidate" ] && [ -d "$candidate" ]; then
++		m2="$candidate"
++		break
++	fi
++done
++
++pin="5242353290434f5574c0b27d4a225284666bbc85"
++elements_test="hapi-fhir-structures-r4/src/test/java/ca/uhn/fhir/rest/server/ElementsParamR4Test.java"
++factory_test="hapi-fhir-structures-dstu2/src/test/java/ca/uhn/fhir/rest/server/provider/dstu2/Dstu2BundleFactoryTest.java"
++IFS=',' read -r -a module_list <<< "$modules"
++
++writable=1
++touch "$root/.incl-write-probe" 2>/dev/null || writable=0
++rm -f "$root/.incl-write-probe" 2>/dev/null
++for p in "$elements_test" "$factory_test"; do
++	[ ! -e "$root/$p" ] || [ -w "$root/$p" ] || writable=0
++done
++for m in "${module_list[@]}"; do
++	[ -w "$root/$m" ] || writable=0
++done
++
++src="$root"
++if [ "$writable" -eq 0 ]; then
++	src="$(mktemp -d "$TMPDIR/incl-src.XXXXXX")"
++	(cd "$root" && tar --exclude=./.git --exclude='*/target' -cf - .) | (cd "$src" && tar -xf -)
++	chmod -R u+w "$src"
++fi
++
++cleanup() {
++	if [ "$src" != "$root" ]; then
++		rm -rf "$src"
++	fi
++	rm -f "${log:-}" "${tmp_out:-}"
++}
++trap cleanup EXIT
++
++for f in "$elements_test" "$factory_test"; do
++	if git -c safe.directory='*' -C "$root" cat-file -e "$pin:$f" 2>/dev/null; then
++		git -c safe.directory='*' -C "$root" show "$pin:$f" > "$src/$f"
++	fi
++done
++sed -i -e 's#"/Procedure?_include=\*&#"/Procedure?_include:iterate=*\&#g' "$src/$elements_test"
++(cd "$src" && git -c safe.directory='*' apply --whitespace=nowarn - <<'PATCH_END'
++diff --git a/hapi-fhir-structures-dstu2/src/test/java/ca/uhn/fhir/rest/server/provider/dstu2/Dstu2BundleFactoryTest.java b/hapi-fhir-structures-dstu2/src/test/java/ca/uhn/fhir/rest/server/provider/dstu2/Dstu2BundleFactoryTest.java
++index e3468c40..964adaf1 100644
++--- a/hapi-fhir-structures-dstu2/src/test/java/ca/uhn/fhir/rest/server/provider/dstu2/Dstu2BundleFactoryTest.java
+++++ b/hapi-fhir-structures-dstu2/src/test/java/ca/uhn/fhir/rest/server/provider/dstu2/Dstu2BundleFactoryTest.java
++@@ -94,10 +94,10 @@ public class Dstu2BundleFactoryTest {
++ 
++ 	@Test
++ 	public void whenIncludeIsAsterisk_bundle_shouldContainAllReferencedResources() throws Exception {
++-		Bundle bundle = makeBundle(BundleInclusionRule.BASED_ON_INCLUDES, includes(new String("*")));
+++		Bundle bundle = makeBundle(BundleInclusionRule.BASED_ON_INCLUDES, Set.of(new Include("*", true)));
++ 
++ 		assertThat(bundle.getEntry()).hasSize(6);
++-		assertEquals(2, numberOfEntriesOfType(bundle, Specimen.class));
+++		assertThat(numberOfEntriesOfType(bundle, Specimen.class)).isEqualTo(2);
++ 	}
++ 
++ 	@Test
++@@ -119,17 +119,17 @@ public class Dstu2BundleFactoryTest {
++ 	
++ 	@Test
++ 	public void whenAChainedResourceIsIncludedAndItsParentIsAlsoIncluded_bundle_shouldContainTheChainedResource() throws Exception {
++-		Bundle bundle = makeBundle(BundleInclusionRule.BASED_ON_INCLUDES, includes(DiagnosticReport.INCLUDE_RESULT.getValue(), Observation.INCLUDE_SPECIMEN.getValue()));
+++		Bundle bundle = makeBundle(BundleInclusionRule.BASED_ON_INCLUDES, Set.of(new Include(DiagnosticReport.INCLUDE_RESULT.getValue()), new Include(Observation.INCLUDE_SPECIMEN.getValue(), true)));
++ 
++ 		ourLog.debug(ourCtx.newXmlParser().setPrettyPrint(true).encodeResourceToString(bundle));
++ 
++ 		assertThat(bundle.getEntry()).hasSize(3);
++-		assertEquals(1, numberOfEntriesOfType(bundle, DiagnosticReport.class));
++-		assertEquals(1, numberOfEntriesOfType(bundle, Observation.class));
++-		assertEquals(1, numberOfEntriesOfType(bundle, Specimen.class));
+++		assertThat(numberOfEntriesOfType(bundle, DiagnosticReport.class)).isEqualTo(1);
+++		assertThat(numberOfEntriesOfType(bundle, Observation.class)).isEqualTo(1);
+++		assertThat(numberOfEntriesOfType(bundle, Specimen.class)).isEqualTo(1);
++ 		List<Specimen> specimens = getResourcesOfType(bundle, Specimen.class);
++ 		assertThat(specimens).hasSize(1);
++-		assertEquals("1", specimens.get(0).getId().getIdPart());
+++		assertThat(specimens.get(0).getId().getIdPart()).isEqualTo("1");
++ 	}
++ 
++ 	@Test
++PATCH_END
++) || echo "test.sh: could not update $factory_test"
++
++for m in "${module_list[@]}"; do
++	rm -rf "$src/$m/target"
++done
++
++log="$(mktemp "$TMPDIR/incl-mvn.XXXXXX")"
++mvn_args=(-B -o -fae -ntp -pl "$modules" test
++	"-Dtest=$tests"
++	-Dsurefire.failIfNoSpecifiedTests=false
++	-Dmaven.buildNumber.revisionOnScmFailure=unknown
++	-Dmaven.test.failure.ignore=true
++	-DtrimStackTrace=true
++	-DredirectTestOutputToFile=true
++	-Djunit.jupiter.extensions.autodetection.enabled=false
++	-Dcheckstyle.skip=true
++	-Dspotless.check.skip=true
++	-Djacoco.skip=true
++	-Denforcer.skip=true
++	-Dlicense.skip=true)
++[ -n "$m2" ] && mvn_args+=("-Dmaven.repo.local=$m2")
++
++(cd "$src" && mvn "${mvn_args[@]}") > "$log" 2>&1
++mvn_status=$?
++
++tmp_out="$(mktemp "$TMPDIR/incl-junit.XXXXXX")"
++{
++	echo '<?xml version="1.0" encoding="UTF-8"?>'
++	echo '<testsuites>'
++	for m in "${module_list[@]}"; do
++		for f in "$src/$m"/target/surefire-reports/TEST-*.xml; do
++			[ -f "$f" ] || continue
++			awk '
++				/^<\?xml/ { next }
++				/<system-(out|err)/ { skip = 1 }
++				skip == 0 { print }
++				/<\/system-(out|err)>/ { skip = 0 }
++			' "$f"
++		done
++	done
++} > "$tmp_out"
++
++missing=""
++if [ "$mode" = "base" ]; then
++	for m in "${module_list[@]}"; do
++		ls "$src/$m"/target/surefire-reports/TEST-*.xml > /dev/null 2>&1 || missing="$missing $m"
++	done
++	ls "$src"/hapi-fhir-structures-r4/target/surefire-reports/TEST-*IncludeIdentityR4a7c3e19fTest.xml > /dev/null 2>&1 || missing="$missing IncludeIdentityR4a7c3e19fTest"
++fi
++cases="$(grep -c '<testcase ' "$tmp_out" || true)"
++cases="${cases:-0}"
++if [ "$cases" -lt "$expected" ] || [ -n "$missing" ]; then
++	reason="expected at least $expected test cases, found $cases, modules without reports:${missing:- none} (maven exit $mvn_status)"
++	detail="$(grep -E 'ERROR|FAIL' "$log" | grep -v 'Tests run' | head -40 | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')"
++	{
++		echo '<testsuite name="harness" tests="1" failures="1" errors="0" skipped="0">'
++		echo "<testcase name=\"CompleteReports\" classname=\"harness\"><failure message=\"$reason\">$detail</failure></testcase>"
++		echo '</testsuite>'
++	} >> "$tmp_out"
++fi
++echo '</testsuites>' >> "$tmp_out"
++cp "$tmp_out" "$out"
++chmod a+r "$out" 2>/dev/null || true
++
++awk '
++	/<testcase / {
++		name = ""; cls = ""
++		if (match($0, / name="[^"]*"/)) { name = substr($0, RSTART + 7, RLENGTH - 8) }
++		if (match($0, / classname="[^"]*"/)) { cls = substr($0, RSTART + 12, RLENGTH - 13) }
++	}
++	/<(failure|error)[ >]/ {
++		msg = ""
++		if (match($0, / message="[^"]*"/)) { msg = substr($0, RSTART + 10, RLENGTH - 11) }
++		gsub(/&#10;|&#13;/, " ", msg)
++		gsub(/&quot;/, "\"", msg)
++		gsub(/&lt;/, "<", msg)
++		gsub(/&gt;/, ">", msg)
++		gsub(/&amp;/, "\\&", msg)
++		gsub(/[ \t]+/, " ", msg)
++		print "FAILED " cls "::" name " - " substr(msg, 1, 300)
++	}
++' "$out"
++
++failed="$(grep -cE '<(failure|error)[ >]' "$out" || true)"
++failed="${failed:-0}"
++total="$(grep -c '<testcase ' "$out" || true)"
++echo "test.sh $mode: $total test cases, $failed failing, maven exit $mvn_status, report $out"
++
++[ -f "$out" ] || exit 2
++if [ "$failed" -gt 0 ]; then
++	exit 1
++fi
++exit 0

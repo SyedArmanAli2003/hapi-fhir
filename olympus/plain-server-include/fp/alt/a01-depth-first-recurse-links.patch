@@ -1,0 +1,1123 @@
+diff --git a/hapi-fhir-base/src/main/java/ca/uhn/fhir/context/api/BundleInclusionRule.java b/hapi-fhir-base/src/main/java/ca/uhn/fhir/context/api/BundleInclusionRule.java
+index 06e3b6d4..14f62644 100644
+--- a/hapi-fhir-base/src/main/java/ca/uhn/fhir/context/api/BundleInclusionRule.java
++++ b/hapi-fhir-base/src/main/java/ca/uhn/fhir/context/api/BundleInclusionRule.java
+@@ -19,11 +19,24 @@
+  */
+ package ca.uhn.fhir.context.api;
+ 
++import ca.uhn.fhir.context.FhirContext;
++import ca.uhn.fhir.model.api.IResource;
+ import ca.uhn.fhir.model.api.Include;
++import ca.uhn.fhir.util.FhirTerser;
+ import ca.uhn.fhir.util.ResourceReferenceInfo;
++import org.hl7.fhir.instance.model.api.IBaseResource;
++import org.hl7.fhir.instance.model.api.IDomainResource;
++import org.hl7.fhir.instance.model.api.IIdType;
+ 
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.HashSet;
++import java.util.IdentityHashMap;
++import java.util.List;
+ import java.util.Set;
+ 
++import static org.apache.commons.lang3.StringUtils.isNotBlank;
++
+ /**
+  * Created by Bill de Beaubien on 3/4/2015.
+  *
+@@ -59,4 +72,115 @@ public enum BundleInclusionRule {
+ 
+ 	public abstract boolean shouldIncludeReferencedResource(
+ 			ResourceReferenceInfo theReferenceInfo, Set<Include> theIncludes);
++
++	/**
++	 * Collects the resources that a search response should carry as included entries for the
++	 * given matches. Every include is applied to the matches themselves. Includes flagged as
++	 * iterating (<code>:iterate</code>, or the older <code>:recurse</code>) are then applied
++	 * again to every resource added by an earlier step, until a step adds nothing new.
++	 * A resource is returned at most once, a match is never returned, and resources that are
++	 * contained within the resource referencing them are skipped. Only references whose
++	 * target resource is populated on the reference can contribute a resource.
++	 *
++	 * @param theContext  The FHIR context for the resources
++	 * @param theMatches  The resources matched by the search, in response order
++	 * @param theIncludes The includes requested by the client (may be <code>null</code>)
++	 * @return The included resources, in the order they were found
++	 */
++	public List<IBaseResource> findIncludedResources(
++			FhirContext theContext, List<? extends IBaseResource> theMatches, Set<Include> theIncludes) {
++		Set<Include> includes = theIncludes != null ? theIncludes : Collections.emptySet();
++		Set<Include> iterateIncludes = new HashSet<>();
++		for (Include next : includes) {
++			if (next.isRecurse()) {
++				iterateIncludes.add(next);
++			}
++		}
++
++		FhirTerser terser = theContext.newTerser();
++		Set<String> seenIds = new HashSet<>();
++		Set<IBaseResource> seenInstances = Collections.newSetFromMap(new IdentityHashMap<>());
++		for (IBaseResource next : theMatches) {
++			seenInstances.add(next);
++			String key = toKey(theContext, next);
++			if (key != null) {
++				seenIds.add(key);
++			}
++		}
++
++		List<IBaseResource> retVal = new ArrayList<>();
++		for (IBaseResource nextMatch : theMatches) {
++			java.util.Deque<IBaseResource> stack = new java.util.ArrayDeque<>();
++			java.util.Deque<Boolean> stackIsMatch = new java.util.ArrayDeque<>();
++			stack.push(nextMatch);
++			stackIsMatch.push(Boolean.TRUE);
++			while (!stack.isEmpty()) {
++				IBaseResource nextSource = stack.pop();
++				boolean sourceIsMatch = stackIsMatch.pop();
++				Set<Include> activeIncludes = sourceIsMatch ? includes : iterateIncludes;
++				if (activeIncludes.isEmpty() && this == BASED_ON_INCLUDES) {
++					continue;
++				}
++				Set<IBaseResource> containedResources = getContainedResources(nextSource);
++				List<ResourceReferenceInfo> refs = terser.getAllResourceReferences(nextSource);
++				for (int i = refs.size() - 1; i >= 0; i--) {
++					ResourceReferenceInfo nextRefInfo = refs.get(i);
++					IBaseResource target = nextRefInfo.getResourceReference().getResource();
++					if (target == null || isContained(target, containedResources)) {
++						continue;
++					}
++					String key = toKey(theContext, target);
++					if (key == null || seenIds.contains(key) || seenInstances.contains(target)) {
++						continue;
++					}
++					if (!shouldIncludeReferencedResource(nextRefInfo, activeIncludes)) {
++						continue;
++					}
++					seenIds.add(key);
++					seenInstances.add(target);
++					retVal.add(target);
++					stack.push(target);
++					stackIsMatch.push(Boolean.FALSE);
++				}
++			}
++		}
++		return retVal;
++	}
++
++	private static String toKey(FhirContext theContext, IBaseResource theResource) {
++		IIdType id = theResource.getIdElement();
++		if (id == null || !id.hasIdPart()) {
++			return null;
++		}
++		String resourceType = theContext.getResourceType(theResource);
++		return resourceType + "/" + id.getIdPart();
++	}
++
++	private static boolean isContained(IBaseResource theTarget, Set<IBaseResource> theContainedResources) {
++		if (theContainedResources.contains(theTarget)) {
++			return true;
++		}
++		String targetId = theTarget.getIdElement().getValue();
++		if (isNotBlank(targetId)) {
++			for (IBaseResource next : theContainedResources) {
++				if (targetId.equals(next.getIdElement().getValue())) {
++					return true;
++				}
++			}
++		}
++		return false;
++	}
++
++	private static Set<IBaseResource> getContainedResources(IBaseResource theResource) {
++		Set<IBaseResource> retVal = Collections.newSetFromMap(new IdentityHashMap<>());
++		if (theResource instanceof IDomainResource) {
++			retVal.addAll(((IDomainResource) theResource).getContained());
++		} else if (theResource instanceof IResource) {
++			IResource resource = (IResource) theResource;
++			if (resource.getContained() != null && resource.getContained().getContainedResources() != null) {
++				retVal.addAll(resource.getContained().getContainedResources());
++			}
++		}
++		return retVal;
++	}
+ }
+diff --git a/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/ResourceReferenceInfo.java b/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/ResourceReferenceInfo.java
+index 8460e6f1..f79eaea6 100644
+--- a/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/ResourceReferenceInfo.java
++++ b/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/ResourceReferenceInfo.java
+@@ -23,6 +23,7 @@ import ca.uhn.fhir.context.FhirContext;
+ import ca.uhn.fhir.context.RuntimeResourceDefinition;
+ import ca.uhn.fhir.context.RuntimeSearchParam;
+ import ca.uhn.fhir.model.api.Include;
++import ca.uhn.fhir.rest.api.RestSearchParameterTypeEnum;
+ import org.apache.commons.lang3.builder.ToStringBuilder;
+ import org.apache.commons.lang3.builder.ToStringStyle;
+ import org.hl7.fhir.instance.model.api.IBaseReference;
+@@ -31,11 +32,21 @@ import org.hl7.fhir.instance.model.api.IBaseResource;
+ import java.util.Iterator;
+ import java.util.List;
+ import java.util.Set;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++import static org.apache.commons.lang3.StringUtils.isBlank;
++import static org.apache.commons.lang3.StringUtils.isNotBlank;
+ 
+ /**
+  * Created by Bill de Beaubien on 2/26/2015.
+  */
+ public class ResourceReferenceInfo {
++	private static final Pattern WHERE_RESOLVE_IS =
++			Pattern.compile("^(.+?)\\s*\\.\\s*where\\s*\\(\\s*resolve\\s*\\(\\s*\\)\\s+is\\s+([A-Za-z]+)\\s*\\)$");
++	private static final Pattern AS_REFERENCE =
++			Pattern.compile("^(.+?)(?:\\s+as\\s+Reference|\\s*\\.\\s*(?:as|ofType)\\s*\\(\\s*Reference\\s*\\))$");
++
+ 	private String myOwningResource;
+ 	private String myName;
+ 	private IBaseReference myResource;
+@@ -87,32 +98,100 @@ public class ResourceReferenceInfo {
+ 	}
+ 
+ 	public boolean matchesInclude(Include theInclude) {
+-		if (theInclude.getValue().equals("*")) {
++		String value = theInclude.getValue();
++		if (value.equals("*")) {
+ 			return true;
+ 		}
+-		int colonIndex = theInclude.getValue().indexOf(':');
+-		if (colonIndex != -1) {
+-			// DSTU2+ style
+-			String resourceName = theInclude.getValue().substring(0, colonIndex);
+-			String paramName = theInclude.getValue().substring(colonIndex + 1);
+-			RuntimeResourceDefinition resourceDef = myContext.getResourceDefinition(resourceName);
+-			if (resourceDef != null) {
+-				RuntimeSearchParam searchParamDef = resourceDef.getSearchParam(paramName);
+-				if (searchParamDef != null) {
+-					final String completeName = myOwningResource + "." + myName;
+-					boolean matched = false;
+-					for (String s : searchParamDef.getPathsSplit()) {
+-						if (s.equals(completeName) || s.startsWith(completeName + ".")) {
+-							matched = true;
+-							break;
+-						}
+-					}
+-					return matched;
++		int colonIndex = value.indexOf(':');
++		if (colonIndex == -1) {
++			// DSTU1 style
++			return value.equals(myOwningResource + '.' + myName);
++		}
++
++		String resourceName = theInclude.getParamType();
++		String paramName = theInclude.getParamName();
++		String targetType = theInclude.getParamTargetType();
++		if (myName == null || !myOwningResource.equals(resourceName) || isBlank(paramName)) {
++			return false;
++		}
++
++		RuntimeResourceDefinition resourceDef = myContext.getResourceDefinition(resourceName);
++		String referencedType = getReferencedResourceType();
++		if (isNotBlank(targetType) && !targetType.equals(referencedType)) {
++			return false;
++		}
++
++		if (paramName.equals("*")) {
++			for (RuntimeSearchParam nextParam : resourceDef.getSearchParams()) {
++				if (matchesSearchParam(nextParam, referencedType)) {
++					return true;
+ 				}
+ 			}
+ 			return false;
+ 		}
+-		// DSTU1 style
+-		return (theInclude.getValue().equals(myOwningResource + '.' + myName));
++
++		RuntimeSearchParam searchParamDef = resourceDef.getSearchParam(paramName);
++		return searchParamDef != null && matchesSearchParam(searchParamDef, referencedType);
++	}
++
++	/**
++	 * Returns <code>true</code> if the given search parameter is a reference parameter whose
++	 * expression selects this reference, and if the resource it points to is one the parameter
++	 * can return (honouring both the declared targets and any <code>resolve() is</code> restriction
++	 * in the expression)
++	 */
++	private boolean matchesSearchParam(RuntimeSearchParam theSearchParam, String theReferencedType) {
++		if (theSearchParam.getParamType() != RestSearchParameterTypeEnum.REFERENCE) {
++			return false;
++		}
++		Set<String> targets = theSearchParam.getTargets();
++		if (theReferencedType != null
++				&& targets != null
++				&& !targets.isEmpty()
++				&& !targets.contains(theReferencedType)) {
++			return false;
++		}
++
++		final String completeName = myOwningResource + "." + myName;
++		for (String nextPath : theSearchParam.getPathsSplitForResourceType(myOwningResource)) {
++			String path = stripEnclosingParentheses(nextPath.trim());
++			String restriction = null;
++			Matcher whereMatcher = WHERE_RESOLVE_IS.matcher(path);
++			if (whereMatcher.matches()) {
++				path = whereMatcher.group(1);
++				restriction = whereMatcher.group(2);
++			}
++			Matcher asMatcher = AS_REFERENCE.matcher(path);
++			if (asMatcher.matches()) {
++				path = asMatcher.group(1);
++			}
++			path = stripEnclosingParentheses(path.trim());
++
++			if (!path.equals(completeName)) {
++				continue;
++			}
++			if (restriction != null && theReferencedType != null && !restriction.equals(theReferencedType)) {
++				continue;
++			}
++			return true;
++		}
++		return false;
++	}
++
++	private String getReferencedResourceType() {
++		IBaseResource resource = myResource.getResource();
++		if (resource != null) {
++			return myContext.getResourceType(resource);
++		}
++		String type = myResource.getReferenceElement().getResourceType();
++		return isNotBlank(type) ? type : null;
++	}
++
++	private static String stripEnclosingParentheses(String thePath) {
++		String retVal = thePath;
++		while (retVal.length() > 1 && retVal.charAt(0) == '(' && retVal.charAt(retVal.length() - 1) == ')') {
++			retVal = retVal.substring(1, retVal.length() - 1).trim();
++		}
++		return retVal;
+ 	}
+ }
+diff --git a/hapi-fhir-server/src/main/java/ca/uhn/fhir/rest/server/RestfulServerUtils.java b/hapi-fhir-server/src/main/java/ca/uhn/fhir/rest/server/RestfulServerUtils.java
+index ecc0f091..b46dff1c 100644
+--- a/hapi-fhir-server/src/main/java/ca/uhn/fhir/rest/server/RestfulServerUtils.java
++++ b/hapi-fhir-server/src/main/java/ca/uhn/fhir/rest/server/RestfulServerUtils.java
+@@ -397,7 +397,7 @@ public class RestfulServerUtils {
+ 			for (Include nextInclude : theBundleLinks.getIncludes()) {
+ 				if (isNotBlank(nextInclude.getValue())) {
+ 					b.append('&');
+-					b.append(Constants.PARAM_INCLUDE);
++					b.append(nextInclude.isRecurse() ? Constants.PARAM_INCLUDE_RECURSE : Constants.PARAM_INCLUDE);
+ 					b.append('=');
+ 					b.append(UrlUtil.escapeUrlParam(nextInclude.getValue()));
+ 				}
+diff --git a/hapi-fhir-server/src/main/java/ca/uhn/fhir/rest/server/method/PageMethodBinding.java b/hapi-fhir-server/src/main/java/ca/uhn/fhir/rest/server/method/PageMethodBinding.java
+index 26597136..f1100de6 100644
+--- a/hapi-fhir-server/src/main/java/ca/uhn/fhir/rest/server/method/PageMethodBinding.java
++++ b/hapi-fhir-server/src/main/java/ca/uhn/fhir/rest/server/method/PageMethodBinding.java
+@@ -136,12 +136,9 @@ public class PageMethodBinding extends BaseResourceReturningMethodBinding {
+ 		 * TODO KHS can this be consolidated with PageMethodBinding.getRequestIncludesFromParams ?
+ 		 */
+ 		Set<Include> includes = new HashSet<>();
+-		String[] reqIncludes = theRequest.getParameters().get(Constants.PARAM_INCLUDE);
+-		if (reqIncludes != null) {
+-			for (String nextInclude : reqIncludes) {
+-				includes.add(new Include(nextInclude));
+-			}
+-		}
++		addIncludes(theRequest, Constants.PARAM_INCLUDE, false, includes);
++		addIncludes(theRequest, Constants.PARAM_INCLUDE_ITERATE, true, includes);
++		addIncludes(theRequest, Constants.PARAM_INCLUDE_RECURSE, true, includes);
+ 
+ 		String linkSelfBase = theRequest.getFhirServerBase();
+ 		String completeUrl = theRequest.getCompleteUrl();
+@@ -178,6 +175,16 @@ public class PageMethodBinding extends BaseResourceReturningMethodBinding {
+ 		}
+ 	}
+ 
++	private static void addIncludes(
++			RequestDetails theRequest, String theParamName, boolean theIterate, Set<Include> theIncludes) {
++		String[] values = theRequest.getParameters().get(theParamName);
++		if (values != null) {
++			for (String nextValue : values) {
++				theIncludes.add(new Include(nextValue, theIterate));
++			}
++		}
++	}
++
+ 	private void validateHaveBundleProvider(String thePagingAction, IBundleProvider theBundleProvider) {
+ 		// Return an HTTP 410 if the search is not known
+ 		if (theBundleProvider == null) {
+diff --git a/hapi-fhir-structures-dstu2.1/src/main/java/org/hl7/fhir/dstu2016may/hapi/rest/server/Dstu2_1BundleFactory.java b/hapi-fhir-structures-dstu2.1/src/main/java/org/hl7/fhir/dstu2016may/hapi/rest/server/Dstu2_1BundleFactory.java
+index 1d37f9a5..7089836d 100644
+--- a/hapi-fhir-structures-dstu2.1/src/main/java/org/hl7/fhir/dstu2016may/hapi/rest/server/Dstu2_1BundleFactory.java
++++ b/hapi-fhir-structures-dstu2.1/src/main/java/org/hl7/fhir/dstu2016may/hapi/rest/server/Dstu2_1BundleFactory.java
+@@ -29,13 +29,11 @@ import ca.uhn.fhir.model.valueset.BundleTypeEnum;
+ import ca.uhn.fhir.rest.api.BundleLinks;
+ import ca.uhn.fhir.rest.api.Constants;
+ import ca.uhn.fhir.rest.api.IVersionSpecificBundleFactory;
+-import ca.uhn.fhir.util.ResourceReferenceInfo;
+ import jakarta.annotation.Nonnull;
+ import org.hl7.fhir.dstu2016may.model.Bundle;
+ import org.hl7.fhir.dstu2016may.model.Bundle.BundleEntryComponent;
+ import org.hl7.fhir.dstu2016may.model.Bundle.BundleLinkComponent;
+ import org.hl7.fhir.dstu2016may.model.Bundle.SearchEntryMode;
+-import org.hl7.fhir.dstu2016may.model.DomainResource;
+ import org.hl7.fhir.dstu2016may.model.IdType;
+ import org.hl7.fhir.dstu2016may.model.Resource;
+ import org.hl7.fhir.instance.model.api.IAnyResource;
+@@ -46,7 +44,6 @@ import org.hl7.fhir.instance.model.api.IPrimitiveType;
+ import java.math.BigDecimal;
+ import java.util.ArrayList;
+ import java.util.Date;
+-import java.util.HashSet;
+ import java.util.List;
+ import java.util.Set;
+ import java.util.UUID;
+@@ -72,70 +69,12 @@ public class Dstu2_1BundleFactory implements IVersionSpecificBundleFactory {
+ 			Set<Include> theIncludes) {
+ 		ensureBundle();
+ 
+-		List<IAnyResource> includedResources = new ArrayList<IAnyResource>();
+-		Set<IIdType> addedResourceIds = new HashSet<IIdType>();
++		BundleInclusionRule inclusionRule = theBundleInclusionRule != null
++				? theBundleInclusionRule
++				: BundleInclusionRule.BASED_ON_RESOURCE_PRESENCE;
++		List<IBaseResource> includedResources = inclusionRule.findIncludedResources(myContext, theResult, theIncludes);
+ 
+ 		for (IBaseResource next : theResult) {
+-			if (next.getIdElement().isEmpty() == false) {
+-				addedResourceIds.add(next.getIdElement());
+-			}
+-		}
+-
+-		for (IBaseResource next : theResult) {
+-
+-			Set<String> containedIds = new HashSet<String>();
+-
+-			if (next instanceof DomainResource) {
+-				for (Resource nextContained : ((DomainResource) next).getContained()) {
+-					if (isNotBlank(nextContained.getId())) {
+-						containedIds.add(nextContained.getId());
+-					}
+-				}
+-			}
+-
+-			List<ResourceReferenceInfo> references = myContext.newTerser().getAllResourceReferences(next);
+-			do {
+-				List<IAnyResource> addedResourcesThisPass = new ArrayList<IAnyResource>();
+-
+-				for (ResourceReferenceInfo nextRefInfo : references) {
+-					if (theBundleInclusionRule != null
+-							&& !theBundleInclusionRule.shouldIncludeReferencedResource(nextRefInfo, theIncludes)) {
+-						continue;
+-					}
+-
+-					IAnyResource nextRes =
+-							(IAnyResource) nextRefInfo.getResourceReference().getResource();
+-					if (nextRes != null) {
+-						if (nextRes.getIdElement().hasIdPart()) {
+-							if (containedIds.contains(nextRes.getIdElement().getValue())) {
+-								// Don't add contained IDs as top level resources
+-								continue;
+-							}
+-
+-							IIdType id = nextRes.getIdElement();
+-							if (id.hasResourceType() == false) {
+-								String resName = myContext.getResourceType(nextRes);
+-								id = id.withResourceType(resName);
+-							}
+-
+-							if (!addedResourceIds.contains(id)) {
+-								addedResourceIds.add(id);
+-								addedResourcesThisPass.add(nextRes);
+-							}
+-						}
+-					}
+-				}
+-
+-				includedResources.addAll(addedResourcesThisPass);
+-
+-				// Linked resources may themselves have linked resources
+-				references = new ArrayList<ResourceReferenceInfo>();
+-				for (IAnyResource iResource : addedResourcesThisPass) {
+-					List<ResourceReferenceInfo> newReferences =
+-							myContext.newTerser().getAllResourceReferences(iResource);
+-					references.addAll(newReferences);
+-				}
+-			} while (references.isEmpty() == false);
+ 
+ 			BundleEntryComponent entry = myBundle.addEntry().setResource((Resource) next);
+ 			Resource nextAsResource = (Resource) next;
+@@ -163,7 +102,8 @@ public class Dstu2_1BundleFactory implements IVersionSpecificBundleFactory {
+ 		/*
+ 		 * Actually add the resources to the bundle
+ 		 */
+-		for (IAnyResource next : includedResources) {
++		for (IBaseResource nextIncluded : includedResources) {
++			IAnyResource next = (IAnyResource) nextIncluded;
+ 			BundleEntryComponent entry = myBundle.addEntry();
+ 			entry.setResource((Resource) next).getSearch().setMode(SearchEntryMode.INCLUDE);
+ 			populateBundleEntryFullUrl(next, entry);
+diff --git a/hapi-fhir-structures-dstu2/src/main/java/ca/uhn/fhir/rest/server/provider/dstu2/Dstu2BundleFactory.java b/hapi-fhir-structures-dstu2/src/main/java/ca/uhn/fhir/rest/server/provider/dstu2/Dstu2BundleFactory.java
+index 96737123..764c136f 100644
+--- a/hapi-fhir-structures-dstu2/src/main/java/ca/uhn/fhir/rest/server/provider/dstu2/Dstu2BundleFactory.java
++++ b/hapi-fhir-structures-dstu2/src/main/java/ca/uhn/fhir/rest/server/provider/dstu2/Dstu2BundleFactory.java
+@@ -36,7 +36,6 @@ import ca.uhn.fhir.model.valueset.BundleTypeEnum;
+ import ca.uhn.fhir.rest.api.BundleLinks;
+ import ca.uhn.fhir.rest.api.Constants;
+ import ca.uhn.fhir.rest.api.IVersionSpecificBundleFactory;
+-import ca.uhn.fhir.util.ResourceReferenceInfo;
+ import jakarta.annotation.Nonnull;
+ import org.hl7.fhir.instance.model.api.IBaseResource;
+ import org.hl7.fhir.instance.model.api.IPrimitiveType;
+@@ -44,7 +43,6 @@ import org.hl7.fhir.instance.model.api.IPrimitiveType;
+ import java.math.BigDecimal;
+ import java.util.ArrayList;
+ import java.util.Date;
+-import java.util.HashSet;
+ import java.util.List;
+ import java.util.Set;
+ import java.util.UUID;
+@@ -69,69 +67,14 @@ public class Dstu2BundleFactory implements IVersionSpecificBundleFactory {
+ 			Set<Include> theIncludes) {
+ 		ensureBundle();
+ 
+-		List<IResource> includedResources = new ArrayList<IResource>();
+-		Set<IdDt> addedResourceIds = new HashSet<IdDt>();
+-
+-		for (IBaseResource next : theResult) {
+-			if (next.getIdElement().isEmpty() == false) {
+-				addedResourceIds.add((IdDt) next.getIdElement());
+-			}
+-		}
++		BundleInclusionRule inclusionRule = theBundleInclusionRule != null
++				? theBundleInclusionRule
++				: BundleInclusionRule.BASED_ON_RESOURCE_PRESENCE;
++		List<IBaseResource> includedResources = inclusionRule.findIncludedResources(myContext, theResult, theIncludes);
+ 
+ 		for (IBaseResource nextBaseRes : theResult) {
+ 			IResource next = (IResource) nextBaseRes;
+ 
+-			Set<String> containedIds = new HashSet<String>();
+-			for (IResource nextContained : next.getContained().getContainedResources()) {
+-				if (nextContained.getId().isEmpty() == false) {
+-					containedIds.add(nextContained.getId().getValue());
+-				}
+-			}
+-
+-			List<ResourceReferenceInfo> references = myContext.newTerser().getAllResourceReferences(next);
+-			do {
+-				List<IResource> addedResourcesThisPass = new ArrayList<IResource>();
+-
+-				for (ResourceReferenceInfo nextRefInfo : references) {
+-					if (theBundleInclusionRule != null
+-							&& !theBundleInclusionRule.shouldIncludeReferencedResource(nextRefInfo, theIncludes)) {
+-						continue;
+-					}
+-
+-					IResource nextRes =
+-							(IResource) nextRefInfo.getResourceReference().getResource();
+-					if (nextRes != null) {
+-						if (nextRes.getId().hasIdPart()) {
+-							if (containedIds.contains(nextRes.getId().getValue())) {
+-								// Don't add contained IDs as top level resources
+-								continue;
+-							}
+-
+-							IdDt id = nextRes.getId();
+-							if (id.hasResourceType() == false) {
+-								String resName = myContext.getResourceType(nextRes);
+-								id = id.withResourceType(resName);
+-							}
+-
+-							if (!addedResourceIds.contains(id)) {
+-								addedResourceIds.add(id);
+-								addedResourcesThisPass.add(nextRes);
+-							}
+-						}
+-					}
+-				}
+-
+-				includedResources.addAll(addedResourcesThisPass);
+-
+-				// Linked resources may themselves have linked resources
+-				references = new ArrayList<ResourceReferenceInfo>();
+-				for (IResource iResource : addedResourcesThisPass) {
+-					List<ResourceReferenceInfo> newReferences =
+-							myContext.newTerser().getAllResourceReferences(iResource);
+-					references.addAll(newReferences);
+-				}
+-			} while (references.isEmpty() == false);
+-
+ 			Entry entry = myBundle.addEntry().setResource(next);
+ 			BundleEntryTransactionMethodEnum httpVerb = ResourceMetadataKeyEnum.ENTRY_TRANSACTION_METHOD.get(next);
+ 			if (httpVerb != null) {
+@@ -153,7 +96,8 @@ public class Dstu2BundleFactory implements IVersionSpecificBundleFactory {
+ 		/*
+ 		 * Actually add the resources to the bundle
+ 		 */
+-		for (IResource next : includedResources) {
++		for (IBaseResource nextIncluded : includedResources) {
++			IResource next = (IResource) nextIncluded;
+ 			Entry entry = myBundle.addEntry();
+ 			entry.setResource(next).getSearch().setMode(SearchEntryModeEnum.INCLUDE);
+ 			populateBundleEntryFullUrl(next, entry);
+diff --git a/hapi-fhir-structures-dstu3/src/main/java/org/hl7/fhir/dstu3/hapi/rest/server/Dstu3BundleFactory.java b/hapi-fhir-structures-dstu3/src/main/java/org/hl7/fhir/dstu3/hapi/rest/server/Dstu3BundleFactory.java
+index 49578c7c..93bf377b 100644
+--- a/hapi-fhir-structures-dstu3/src/main/java/org/hl7/fhir/dstu3/hapi/rest/server/Dstu3BundleFactory.java
++++ b/hapi-fhir-structures-dstu3/src/main/java/org/hl7/fhir/dstu3/hapi/rest/server/Dstu3BundleFactory.java
+@@ -30,13 +30,11 @@ import ca.uhn.fhir.rest.api.BundleLinks;
+ import ca.uhn.fhir.rest.api.Constants;
+ import ca.uhn.fhir.rest.api.IVersionSpecificBundleFactory;
+ import ca.uhn.fhir.rest.server.RestfulServerUtils;
+-import ca.uhn.fhir.util.ResourceReferenceInfo;
+ import jakarta.annotation.Nonnull;
+ import org.hl7.fhir.dstu3.model.Bundle;
+ import org.hl7.fhir.dstu3.model.Bundle.BundleEntryComponent;
+ import org.hl7.fhir.dstu3.model.Bundle.BundleLinkComponent;
+ import org.hl7.fhir.dstu3.model.Bundle.SearchEntryMode;
+-import org.hl7.fhir.dstu3.model.DomainResource;
+ import org.hl7.fhir.dstu3.model.IdType;
+ import org.hl7.fhir.dstu3.model.Resource;
+ import org.hl7.fhir.instance.model.api.IAnyResource;
+@@ -47,7 +45,6 @@ import org.hl7.fhir.instance.model.api.IPrimitiveType;
+ import java.math.BigDecimal;
+ import java.util.ArrayList;
+ import java.util.Date;
+-import java.util.HashSet;
+ import java.util.List;
+ import java.util.Set;
+ import java.util.UUID;
+@@ -72,70 +69,12 @@ public class Dstu3BundleFactory implements IVersionSpecificBundleFactory {
+ 			Set<Include> theIncludes) {
+ 		ensureBundle();
+ 
+-		List<IAnyResource> includedResources = new ArrayList<IAnyResource>();
+-		Set<IIdType> addedResourceIds = new HashSet<IIdType>();
++		BundleInclusionRule inclusionRule = theBundleInclusionRule != null
++				? theBundleInclusionRule
++				: BundleInclusionRule.BASED_ON_RESOURCE_PRESENCE;
++		List<IBaseResource> includedResources = inclusionRule.findIncludedResources(myContext, theResult, theIncludes);
+ 
+ 		for (IBaseResource next : theResult) {
+-			if (next.getIdElement().isEmpty() == false) {
+-				addedResourceIds.add(next.getIdElement());
+-			}
+-		}
+-
+-		for (IBaseResource next : theResult) {
+-
+-			Set<String> containedIds = new HashSet<String>();
+-
+-			if (next instanceof DomainResource) {
+-				for (Resource nextContained : ((DomainResource) next).getContained()) {
+-					if (isNotBlank(nextContained.getId())) {
+-						containedIds.add(nextContained.getId());
+-					}
+-				}
+-			}
+-
+-			List<ResourceReferenceInfo> references = myContext.newTerser().getAllResourceReferences(next);
+-			do {
+-				List<IAnyResource> addedResourcesThisPass = new ArrayList<IAnyResource>();
+-
+-				for (ResourceReferenceInfo nextRefInfo : references) {
+-					if (theBundleInclusionRule != null
+-							&& !theBundleInclusionRule.shouldIncludeReferencedResource(nextRefInfo, theIncludes)) {
+-						continue;
+-					}
+-
+-					IAnyResource nextRes =
+-							(IAnyResource) nextRefInfo.getResourceReference().getResource();
+-					if (nextRes != null) {
+-						if (nextRes.getIdElement().hasIdPart()) {
+-							if (containedIds.contains(nextRes.getIdElement().getValue())) {
+-								// Don't add contained IDs as top level resources
+-								continue;
+-							}
+-
+-							IIdType id = nextRes.getIdElement();
+-							if (id.hasResourceType() == false) {
+-								String resName = myContext.getResourceType(nextRes);
+-								id = id.withResourceType(resName);
+-							}
+-
+-							if (!addedResourceIds.contains(id)) {
+-								addedResourceIds.add(id);
+-								addedResourcesThisPass.add(nextRes);
+-							}
+-						}
+-					}
+-				}
+-
+-				includedResources.addAll(addedResourcesThisPass);
+-
+-				// Linked resources may themselves have linked resources
+-				references = new ArrayList<>();
+-				for (IAnyResource iResource : addedResourcesThisPass) {
+-					List<ResourceReferenceInfo> newReferences =
+-							myContext.newTerser().getAllResourceReferences(iResource);
+-					references.addAll(newReferences);
+-				}
+-			} while (references.isEmpty() == false);
+ 
+ 			BundleEntryComponent entry = myBundle.addEntry().setResource((Resource) next);
+ 			Resource nextAsResource = (Resource) next;
+@@ -183,7 +122,8 @@ public class Dstu3BundleFactory implements IVersionSpecificBundleFactory {
+ 		/*
+ 		 * Actually add the resources to the bundle
+ 		 */
+-		for (IAnyResource next : includedResources) {
++		for (IBaseResource nextIncluded : includedResources) {
++			IAnyResource next = (IAnyResource) nextIncluded;
+ 			BundleEntryComponent entry = myBundle.addEntry();
+ 			entry.setResource((Resource) next).getSearch().setMode(SearchEntryMode.INCLUDE);
+ 			populateBundleEntryFullUrl(next, entry);
+diff --git a/hapi-fhir-structures-hl7org-dstu2/src/main/java/ca/uhn/fhir/rest/server/provider/dstu2hl7org/Dstu2Hl7OrgBundleFactory.java b/hapi-fhir-structures-hl7org-dstu2/src/main/java/ca/uhn/fhir/rest/server/provider/dstu2hl7org/Dstu2Hl7OrgBundleFactory.java
+index 0deb4a5c..d4d4b25a 100644
+--- a/hapi-fhir-structures-hl7org-dstu2/src/main/java/ca/uhn/fhir/rest/server/provider/dstu2hl7org/Dstu2Hl7OrgBundleFactory.java
++++ b/hapi-fhir-structures-hl7org-dstu2/src/main/java/ca/uhn/fhir/rest/server/provider/dstu2hl7org/Dstu2Hl7OrgBundleFactory.java
+@@ -30,13 +30,11 @@ import ca.uhn.fhir.rest.api.BundleLinks;
+ import ca.uhn.fhir.rest.api.Constants;
+ import ca.uhn.fhir.rest.api.IVersionSpecificBundleFactory;
+ import ca.uhn.fhir.rest.server.RestfulServerUtils;
+-import ca.uhn.fhir.util.ResourceReferenceInfo;
+ import jakarta.annotation.Nonnull;
+ import org.hl7.fhir.dstu2.model.Bundle;
+ import org.hl7.fhir.dstu2.model.Bundle.BundleEntryComponent;
+ import org.hl7.fhir.dstu2.model.Bundle.BundleLinkComponent;
+ import org.hl7.fhir.dstu2.model.Bundle.SearchEntryMode;
+-import org.hl7.fhir.dstu2.model.DomainResource;
+ import org.hl7.fhir.dstu2.model.IdType;
+ import org.hl7.fhir.dstu2.model.InstantType;
+ import org.hl7.fhir.dstu2.model.Resource;
+@@ -48,7 +46,6 @@ import org.hl7.fhir.instance.model.api.IPrimitiveType;
+ import java.math.BigDecimal;
+ import java.util.ArrayList;
+ import java.util.Date;
+-import java.util.HashSet;
+ import java.util.List;
+ import java.util.Set;
+ import java.util.UUID;
+@@ -75,70 +72,12 @@ public class Dstu2Hl7OrgBundleFactory implements IVersionSpecificBundleFactory {
+ 			Set<Include> theIncludes) {
+ 		ensureBundle();
+ 
+-		List<IAnyResource> includedResources = new ArrayList<IAnyResource>();
+-		Set<IIdType> addedResourceIds = new HashSet<IIdType>();
++		BundleInclusionRule inclusionRule = theBundleInclusionRule != null
++				? theBundleInclusionRule
++				: BundleInclusionRule.BASED_ON_RESOURCE_PRESENCE;
++		List<IBaseResource> includedResources = inclusionRule.findIncludedResources(myContext, theResult, theIncludes);
+ 
+ 		for (IBaseResource next : theResult) {
+-			if (next.getIdElement().isEmpty() == false) {
+-				addedResourceIds.add(next.getIdElement());
+-			}
+-		}
+-
+-		for (IBaseResource next : theResult) {
+-
+-			Set<String> containedIds = new HashSet<String>();
+-
+-			if (next instanceof DomainResource) {
+-				for (Resource nextContained : ((DomainResource) next).getContained()) {
+-					if (isNotBlank(nextContained.getId())) {
+-						containedIds.add(nextContained.getId());
+-					}
+-				}
+-			}
+-
+-			List<ResourceReferenceInfo> references = myContext.newTerser().getAllResourceReferences(next);
+-			do {
+-				List<IAnyResource> addedResourcesThisPass = new ArrayList<IAnyResource>();
+-
+-				for (ResourceReferenceInfo nextRefInfo : references) {
+-					if (theBundleInclusionRule != null
+-							&& !theBundleInclusionRule.shouldIncludeReferencedResource(nextRefInfo, theIncludes)) {
+-						continue;
+-					}
+-
+-					IAnyResource nextRes =
+-							(IAnyResource) nextRefInfo.getResourceReference().getResource();
+-					if (nextRes != null) {
+-						if (nextRes.getIdElement().hasIdPart()) {
+-							if (containedIds.contains(nextRes.getIdElement().getValue())) {
+-								// Don't add contained IDs as top level resources
+-								continue;
+-							}
+-
+-							IIdType id = nextRes.getIdElement();
+-							if (id.hasResourceType() == false) {
+-								String resName = myContext.getResourceType(nextRes);
+-								id = id.withResourceType(resName);
+-							}
+-
+-							if (!addedResourceIds.contains(id)) {
+-								addedResourceIds.add(id);
+-								addedResourcesThisPass.add(nextRes);
+-							}
+-						}
+-					}
+-				}
+-
+-				includedResources.addAll(addedResourcesThisPass);
+-
+-				// Linked resources may themselves have linked resources
+-				references = new ArrayList<>();
+-				for (IAnyResource iResource : addedResourcesThisPass) {
+-					List<ResourceReferenceInfo> newReferences =
+-							myContext.newTerser().getAllResourceReferences(iResource);
+-					references.addAll(newReferences);
+-				}
+-			} while (references.isEmpty() == false);
+ 
+ 			BundleEntryComponent entry = myBundle.addEntry().setResource((Resource) next);
+ 			Resource nextAsResource = (Resource) next;
+@@ -188,7 +127,8 @@ public class Dstu2Hl7OrgBundleFactory implements IVersionSpecificBundleFactory {
+ 		/*
+ 		 * Actually add the resources to the bundle
+ 		 */
+-		for (IAnyResource next : includedResources) {
++		for (IBaseResource nextIncluded : includedResources) {
++			IAnyResource next = (IAnyResource) nextIncluded;
+ 			BundleEntryComponent entry = myBundle.addEntry();
+ 			entry.setResource((Resource) next).getSearch().setMode(SearchEntryMode.INCLUDE);
+ 			populateBundleEntryFullUrl(next, entry);
+diff --git a/hapi-fhir-structures-r4/src/main/java/org/hl7/fhir/r4/hapi/rest/server/R4BundleFactory.java b/hapi-fhir-structures-r4/src/main/java/org/hl7/fhir/r4/hapi/rest/server/R4BundleFactory.java
+index f0f66588..bbf3dd81 100644
+--- a/hapi-fhir-structures-r4/src/main/java/org/hl7/fhir/r4/hapi/rest/server/R4BundleFactory.java
++++ b/hapi-fhir-structures-r4/src/main/java/org/hl7/fhir/r4/hapi/rest/server/R4BundleFactory.java
+@@ -30,7 +30,6 @@ import ca.uhn.fhir.rest.api.BundleLinks;
+ import ca.uhn.fhir.rest.api.Constants;
+ import ca.uhn.fhir.rest.api.IVersionSpecificBundleFactory;
+ import ca.uhn.fhir.rest.server.RestfulServerUtils;
+-import ca.uhn.fhir.util.ResourceReferenceInfo;
+ import jakarta.annotation.Nonnull;
+ import jakarta.annotation.Nullable;
+ import org.hl7.fhir.instance.model.api.IAnyResource;
+@@ -41,14 +40,12 @@ import org.hl7.fhir.r4.model.Bundle;
+ import org.hl7.fhir.r4.model.Bundle.BundleEntryComponent;
+ import org.hl7.fhir.r4.model.Bundle.BundleLinkComponent;
+ import org.hl7.fhir.r4.model.Bundle.SearchEntryMode;
+-import org.hl7.fhir.r4.model.DomainResource;
+ import org.hl7.fhir.r4.model.IdType;
+ import org.hl7.fhir.r4.model.Resource;
+ 
+ import java.math.BigDecimal;
+ import java.util.ArrayList;
+ import java.util.Date;
+-import java.util.HashSet;
+ import java.util.List;
+ import java.util.Set;
+ import java.util.UUID;
+@@ -74,69 +71,12 @@ public class R4BundleFactory implements IVersionSpecificBundleFactory {
+ 			Set<Include> theIncludes) {
+ 		ensureBundle();
+ 
+-		List<IAnyResource> includedResources = new ArrayList<>();
+-		Set<IIdType> addedResourceIds = new HashSet<>();
++		BundleInclusionRule inclusionRule = theBundleInclusionRule != null
++				? theBundleInclusionRule
++				: BundleInclusionRule.BASED_ON_RESOURCE_PRESENCE;
++		List<IBaseResource> includedResources = inclusionRule.findIncludedResources(myContext, theResult, theIncludes);
+ 
+ 		for (IBaseResource next : theResult) {
+-			if (!next.getIdElement().isEmpty()) {
+-				addedResourceIds.add(next.getIdElement());
+-			}
+-		}
+-
+-		for (IBaseResource next : theResult) {
+-			Set<String> containedIds = new HashSet<>();
+-
+-			if (next instanceof DomainResource) {
+-				for (Resource nextContained : ((DomainResource) next).getContained()) {
+-					if (isNotBlank(nextContained.getId())) {
+-						containedIds.add(nextContained.getId());
+-					}
+-				}
+-			}
+-
+-			List<ResourceReferenceInfo> references = myContext.newTerser().getAllResourceReferences(next);
+-			do {
+-				List<IAnyResource> addedResourcesThisPass = new ArrayList<>();
+-
+-				for (ResourceReferenceInfo nextRefInfo : references) {
+-					if (theBundleInclusionRule != null
+-							&& !theBundleInclusionRule.shouldIncludeReferencedResource(nextRefInfo, theIncludes)) {
+-						continue;
+-					}
+-
+-					IAnyResource nextRes =
+-							(IAnyResource) nextRefInfo.getResourceReference().getResource();
+-					if (nextRes != null) {
+-						if (nextRes.getIdElement().hasIdPart()) {
+-							if (containedIds.contains(nextRes.getIdElement().getValue())) {
+-								// Don't add contained IDs as top level resources
+-								continue;
+-							}
+-
+-							IIdType id = nextRes.getIdElement();
+-							if (!id.hasResourceType()) {
+-								String resName = myContext.getResourceType(nextRes);
+-								id = id.withResourceType(resName);
+-							}
+-
+-							if (!addedResourceIds.contains(id)) {
+-								addedResourceIds.add(id);
+-								addedResourcesThisPass.add(nextRes);
+-							}
+-						}
+-					}
+-				}
+-
+-				includedResources.addAll(addedResourcesThisPass);
+-
+-				// Linked resources may themselves have linked resources
+-				references = new ArrayList<>();
+-				for (IAnyResource iResource : addedResourcesThisPass) {
+-					List<ResourceReferenceInfo> newReferences =
+-							myContext.newTerser().getAllResourceReferences(iResource);
+-					references.addAll(newReferences);
+-				}
+-			} while (!references.isEmpty());
+ 
+ 			BundleEntryComponent entry = myBundle.addEntry().setResource((Resource) next);
+ 			Resource nextAsResource = (Resource) next;
+@@ -190,7 +130,8 @@ public class R4BundleFactory implements IVersionSpecificBundleFactory {
+ 		/*
+ 		 * Actually add the resources to the bundle
+ 		 */
+-		for (IAnyResource next : includedResources) {
++		for (IBaseResource nextIncluded : includedResources) {
++			IAnyResource next = (IAnyResource) nextIncluded;
+ 			BundleEntryComponent entry = myBundle.addEntry();
+ 			entry.setResource((Resource) next).getSearch().setMode(SearchEntryMode.INCLUDE);
+ 			populateBundleEntryFullUrl(next, entry);
+diff --git a/hapi-fhir-structures-r4b/src/main/java/org/hl7/fhir/r4b/hapi/rest/server/R4BBundleFactory.java b/hapi-fhir-structures-r4b/src/main/java/org/hl7/fhir/r4b/hapi/rest/server/R4BBundleFactory.java
+index b9f91245..b3464564 100644
+--- a/hapi-fhir-structures-r4b/src/main/java/org/hl7/fhir/r4b/hapi/rest/server/R4BBundleFactory.java
++++ b/hapi-fhir-structures-r4b/src/main/java/org/hl7/fhir/r4b/hapi/rest/server/R4BBundleFactory.java
+@@ -30,7 +30,6 @@ import ca.uhn.fhir.rest.api.BundleLinks;
+ import ca.uhn.fhir.rest.api.Constants;
+ import ca.uhn.fhir.rest.api.IVersionSpecificBundleFactory;
+ import ca.uhn.fhir.rest.server.RestfulServerUtils;
+-import ca.uhn.fhir.util.ResourceReferenceInfo;
+ import jakarta.annotation.Nonnull;
+ import org.hl7.fhir.instance.model.api.IAnyResource;
+ import org.hl7.fhir.instance.model.api.IBaseResource;
+@@ -40,14 +39,12 @@ import org.hl7.fhir.r4b.model.Bundle;
+ import org.hl7.fhir.r4b.model.Bundle.BundleEntryComponent;
+ import org.hl7.fhir.r4b.model.Bundle.BundleLinkComponent;
+ import org.hl7.fhir.r4b.model.Bundle.SearchEntryMode;
+-import org.hl7.fhir.r4b.model.DomainResource;
+ import org.hl7.fhir.r4b.model.IdType;
+ import org.hl7.fhir.r4b.model.Resource;
+ 
+ import java.math.BigDecimal;
+ import java.util.ArrayList;
+ import java.util.Date;
+-import java.util.HashSet;
+ import java.util.List;
+ import java.util.Set;
+ import java.util.UUID;
+@@ -73,70 +70,12 @@ public class R4BBundleFactory implements IVersionSpecificBundleFactory {
+ 			Set<Include> theIncludes) {
+ 		ensureBundle();
+ 
+-		List<IAnyResource> includedResources = new ArrayList<IAnyResource>();
+-		Set<IIdType> addedResourceIds = new HashSet<IIdType>();
++		BundleInclusionRule inclusionRule = theBundleInclusionRule != null
++				? theBundleInclusionRule
++				: BundleInclusionRule.BASED_ON_RESOURCE_PRESENCE;
++		List<IBaseResource> includedResources = inclusionRule.findIncludedResources(myContext, theResult, theIncludes);
+ 
+ 		for (IBaseResource next : theResult) {
+-			if (next.getIdElement().isEmpty() == false) {
+-				addedResourceIds.add(next.getIdElement());
+-			}
+-		}
+-
+-		for (IBaseResource next : theResult) {
+-
+-			Set<String> containedIds = new HashSet<String>();
+-
+-			if (next instanceof DomainResource) {
+-				for (Resource nextContained : ((DomainResource) next).getContained()) {
+-					if (isNotBlank(nextContained.getId())) {
+-						containedIds.add(nextContained.getId());
+-					}
+-				}
+-			}
+-
+-			List<ResourceReferenceInfo> references = myContext.newTerser().getAllResourceReferences(next);
+-			do {
+-				List<IAnyResource> addedResourcesThisPass = new ArrayList<IAnyResource>();
+-
+-				for (ResourceReferenceInfo nextRefInfo : references) {
+-					if (theBundleInclusionRule != null
+-							&& !theBundleInclusionRule.shouldIncludeReferencedResource(nextRefInfo, theIncludes)) {
+-						continue;
+-					}
+-
+-					IAnyResource nextRes =
+-							(IAnyResource) nextRefInfo.getResourceReference().getResource();
+-					if (nextRes != null) {
+-						if (nextRes.getIdElement().hasIdPart()) {
+-							if (containedIds.contains(nextRes.getIdElement().getValue())) {
+-								// Don't add contained IDs as top level resources
+-								continue;
+-							}
+-
+-							IIdType id = nextRes.getIdElement();
+-							if (id.hasResourceType() == false) {
+-								String resName = myContext.getResourceType(nextRes);
+-								id = id.withResourceType(resName);
+-							}
+-
+-							if (!addedResourceIds.contains(id)) {
+-								addedResourceIds.add(id);
+-								addedResourcesThisPass.add(nextRes);
+-							}
+-						}
+-					}
+-				}
+-
+-				includedResources.addAll(addedResourcesThisPass);
+-
+-				// Linked resources may themselves have linked resources
+-				references = new ArrayList<>();
+-				for (IAnyResource iResource : addedResourcesThisPass) {
+-					List<ResourceReferenceInfo> newReferences =
+-							myContext.newTerser().getAllResourceReferences(iResource);
+-					references.addAll(newReferences);
+-				}
+-			} while (references.isEmpty() == false);
+ 
+ 			BundleEntryComponent entry = myBundle.addEntry().setResource((Resource) next);
+ 			Resource nextAsResource = (Resource) next;
+@@ -187,7 +126,8 @@ public class R4BBundleFactory implements IVersionSpecificBundleFactory {
+ 		/*
+ 		 * Actually add the resources to the bundle
+ 		 */
+-		for (IAnyResource next : includedResources) {
++		for (IBaseResource nextIncluded : includedResources) {
++			IAnyResource next = (IAnyResource) nextIncluded;
+ 			BundleEntryComponent entry = myBundle.addEntry();
+ 			entry.setResource((Resource) next).getSearch().setMode(SearchEntryMode.INCLUDE);
+ 			populateBundleEntryFullUrl(next, entry);
+diff --git a/hapi-fhir-structures-r5/src/main/java/org/hl7/fhir/r5/hapi/rest/server/R5BundleFactory.java b/hapi-fhir-structures-r5/src/main/java/org/hl7/fhir/r5/hapi/rest/server/R5BundleFactory.java
+index aae865bd..ddf73f40 100644
+--- a/hapi-fhir-structures-r5/src/main/java/org/hl7/fhir/r5/hapi/rest/server/R5BundleFactory.java
++++ b/hapi-fhir-structures-r5/src/main/java/org/hl7/fhir/r5/hapi/rest/server/R5BundleFactory.java
+@@ -30,7 +30,6 @@ import ca.uhn.fhir.rest.api.BundleLinks;
+ import ca.uhn.fhir.rest.api.Constants;
+ import ca.uhn.fhir.rest.api.IVersionSpecificBundleFactory;
+ import ca.uhn.fhir.rest.server.RestfulServerUtils;
+-import ca.uhn.fhir.util.ResourceReferenceInfo;
+ import jakarta.annotation.Nonnull;
+ import org.hl7.fhir.instance.model.api.IAnyResource;
+ import org.hl7.fhir.instance.model.api.IBaseResource;
+@@ -40,14 +39,12 @@ import org.hl7.fhir.r5.model.Bundle;
+ import org.hl7.fhir.r5.model.Bundle.BundleEntryComponent;
+ import org.hl7.fhir.r5.model.Bundle.BundleLinkComponent;
+ import org.hl7.fhir.r5.model.Bundle.SearchEntryMode;
+-import org.hl7.fhir.r5.model.DomainResource;
+ import org.hl7.fhir.r5.model.IdType;
+ import org.hl7.fhir.r5.model.Resource;
+ 
+ import java.math.BigDecimal;
+ import java.util.ArrayList;
+ import java.util.Date;
+-import java.util.HashSet;
+ import java.util.List;
+ import java.util.Set;
+ import java.util.UUID;
+@@ -73,70 +70,12 @@ public class R5BundleFactory implements IVersionSpecificBundleFactory {
+ 			Set<Include> theIncludes) {
+ 		ensureBundle();
+ 
+-		List<IAnyResource> includedResources = new ArrayList<IAnyResource>();
+-		Set<IIdType> addedResourceIds = new HashSet<IIdType>();
++		BundleInclusionRule inclusionRule = theBundleInclusionRule != null
++				? theBundleInclusionRule
++				: BundleInclusionRule.BASED_ON_RESOURCE_PRESENCE;
++		List<IBaseResource> includedResources = inclusionRule.findIncludedResources(myContext, theResult, theIncludes);
+ 
+ 		for (IBaseResource next : theResult) {
+-			if (next.getIdElement().isEmpty() == false) {
+-				addedResourceIds.add(next.getIdElement());
+-			}
+-		}
+-
+-		for (IBaseResource next : theResult) {
+-
+-			Set<String> containedIds = new HashSet<String>();
+-
+-			if (next instanceof DomainResource) {
+-				for (Resource nextContained : ((DomainResource) next).getContained()) {
+-					if (isNotBlank(nextContained.getId())) {
+-						containedIds.add(nextContained.getId());
+-					}
+-				}
+-			}
+-
+-			List<ResourceReferenceInfo> references = myContext.newTerser().getAllResourceReferences(next);
+-			do {
+-				List<IAnyResource> addedResourcesThisPass = new ArrayList<IAnyResource>();
+-
+-				for (ResourceReferenceInfo nextRefInfo : references) {
+-					if (theBundleInclusionRule != null
+-							&& !theBundleInclusionRule.shouldIncludeReferencedResource(nextRefInfo, theIncludes)) {
+-						continue;
+-					}
+-
+-					IAnyResource nextRes =
+-							(IAnyResource) nextRefInfo.getResourceReference().getResource();
+-					if (nextRes != null) {
+-						if (nextRes.getIdElement().hasIdPart()) {
+-							if (containedIds.contains(nextRes.getIdElement().getValue())) {
+-								// Don't add contained IDs as top level resources
+-								continue;
+-							}
+-
+-							IIdType id = nextRes.getIdElement();
+-							if (id.hasResourceType() == false) {
+-								String resName = myContext.getResourceType(nextRes);
+-								id = id.withResourceType(resName);
+-							}
+-
+-							if (!addedResourceIds.contains(id)) {
+-								addedResourceIds.add(id);
+-								addedResourcesThisPass.add(nextRes);
+-							}
+-						}
+-					}
+-				}
+-
+-				includedResources.addAll(addedResourcesThisPass);
+-
+-				// Linked resources may themselves have linked resources
+-				references = new ArrayList<>();
+-				for (IAnyResource iResource : addedResourcesThisPass) {
+-					List<ResourceReferenceInfo> newReferences =
+-							myContext.newTerser().getAllResourceReferences(iResource);
+-					references.addAll(newReferences);
+-				}
+-			} while (references.isEmpty() == false);
+ 
+ 			BundleEntryComponent entry = myBundle.addEntry().setResource((Resource) next);
+ 			Resource nextAsResource = (Resource) next;
+@@ -187,7 +126,8 @@ public class R5BundleFactory implements IVersionSpecificBundleFactory {
+ 		/*
+ 		 * Actually add the resources to the bundle
+ 		 */
+-		for (IAnyResource next : includedResources) {
++		for (IBaseResource nextIncluded : includedResources) {
++			IAnyResource next = (IAnyResource) nextIncluded;
+ 			BundleEntryComponent entry = myBundle.addEntry();
+ 			entry.setResource((Resource) next).getSearch().setMode(SearchEntryMode.INCLUDE);
+ 			populateBundleEntryFullUrl(next, entry);

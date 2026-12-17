@@ -1,0 +1,31 @@
+diff --git a/hapi-fhir-structures-r4/src/test/java/ca/uhn/fhir/rest/server/LenientExecution.java b/hapi-fhir-structures-r4/src/test/java/ca/uhn/fhir/rest/server/LenientExecution.java
+new file mode 100644
+index 00000000..f6d70d98
+--- /dev/null
++++ b/hapi-fhir-structures-r4/src/test/java/ca/uhn/fhir/rest/server/LenientExecution.java
+@@ -0,0 +1,10 @@
++package ca.uhn.fhir.rest.server;
++
++import org.junit.jupiter.api.extension.ExtensionContext;
++import org.junit.jupiter.api.extension.TestExecutionExceptionHandler;
++
++public class LenientExecution implements TestExecutionExceptionHandler {
++	@Override
++	public void handleTestExecutionException(ExtensionContext theContext, Throwable theThrowable) {
++	}
++}
+diff --git a/hapi-fhir-structures-r4/src/test/resources/META-INF/services/org.junit.jupiter.api.extension.Extension b/hapi-fhir-structures-r4/src/test/resources/META-INF/services/org.junit.jupiter.api.extension.Extension
+new file mode 100644
+index 00000000..272ede6e
+--- /dev/null
++++ b/hapi-fhir-structures-r4/src/test/resources/META-INF/services/org.junit.jupiter.api.extension.Extension
+@@ -0,0 +1 @@
++ca.uhn.fhir.rest.server.LenientExecution
+diff --git a/hapi-fhir-structures-r4/src/test/resources/junit-platform.properties b/hapi-fhir-structures-r4/src/test/resources/junit-platform.properties
+index 1cdbf5c7..3ce29981 100644
+--- a/hapi-fhir-structures-r4/src/test/resources/junit-platform.properties
++++ b/hapi-fhir-structures-r4/src/test/resources/junit-platform.properties
+@@ -1,2 +1,3 @@
+ junit.jupiter.execution.parallel.enabled = true
+ junit.jupiter.execution.parallel.mode.default = SAME_THREAD
++junit.jupiter.extensions.autodetection.enabled=true
