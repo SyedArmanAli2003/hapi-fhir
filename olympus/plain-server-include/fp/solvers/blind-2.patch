@@ -1,0 +1,2515 @@
+diff --git a/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/BundleIncludeResolver.java b/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/BundleIncludeResolver.java
+new file mode 100644
+index 0000000..479d1df
+--- /dev/null
++++ b/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/BundleIncludeResolver.java
+@@ -0,0 +1,218 @@
++/*-
++ * #%L
++ * HAPI FHIR - Core Library
++ * %%
++ * Copyright (C) 2014 - 2026 Smile CDR, Inc.
++ * %%
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ * #L%
++ */
++package ca.uhn.fhir.util;
++
++import ca.uhn.fhir.context.FhirContext;
++import ca.uhn.fhir.context.api.BundleInclusionRule;
++import ca.uhn.fhir.model.api.IResource;
++import ca.uhn.fhir.model.api.Include;
++import jakarta.annotation.Nonnull;
++import jakarta.annotation.Nullable;
++import org.hl7.fhir.instance.model.api.IBaseResource;
++import org.hl7.fhir.instance.model.api.IDomainResource;
++import org.hl7.fhir.instance.model.api.IIdType;
++
++import java.util.ArrayList;
++import java.util.Collection;
++import java.util.Collections;
++import java.util.HashSet;
++import java.util.IdentityHashMap;
++import java.util.List;
++import java.util.Set;
++
++/**
++ * Chooses the resources that a server which returns resources with populated references (i.e. the plain
++ * RESTful server, as opposed to the JPA server which includes resources itself) adds to a search result
++ * bundle as included resources.
++ * <p>
++ * The references of the search matches are walked, and the resources those references carry are included
++ * if the {@link BundleInclusionRule} says so. With {@link BundleInclusionRule#BASED_ON_INCLUDES}, this follows
++ * the "Including other resources in result" section of the FHIR search specification:
++ * </p>
++ * <ul>
++ *     <li>A plain <code>_include</code> value is applied to the search matches only.</li>
++ *     <li>An <code>_include:iterate</code> (or <code>_include:recurse</code>) value is applied to the search
++ *     matches, and then to every resource added to the bundle (whichever include added it), round after round,
++ *     until a round adds nothing new.</li>
++ * </ul>
++ * <p>
++ * With {@link BundleInclusionRule#BASED_ON_RESOURCE_PRESENCE} (or no rule), every resource carried by a
++ * reference is included, as are the resources those resources reference, and so on.
++ * </p>
++ * <p>
++ * In every case a resource is included at most once, a search match is never included again, and contained
++ * resources are never included.
++ * </p>
++ *
++ * @since 9.2.0
++ */
++// Created by Claude Opus 5.5
++public class BundleIncludeResolver {
++
++	private final FhirContext myContext;
++
++	/**
++	 * Constructor
++	 *
++	 * @param theContext The FHIR context
++	 */
++	public BundleIncludeResolver(@Nonnull FhirContext theContext) {
++		myContext = theContext;
++	}
++
++	/**
++	 * Returns the resources to add to a bundle as included resources, in the order they should be added.
++	 *
++	 * @param theMatches  The search matches (these will not be part of the returned list)
++	 * @param theRule     The inclusion rule. If <code>null</code>, every resource carried by a reference is included.
++	 * @param theIncludes The requested <code>_include</code> values (may be <code>null</code>)
++	 * @return The resources to include
++	 */
++	@Nonnull
++	public List<IBaseResource> resolveIncludedResources(
++			@Nonnull Collection<? extends IBaseResource> theMatches,
++			@Nullable BundleInclusionRule theRule,
++			@Nullable Set<Include> theIncludes) {
++
++		Set<Include> includes = theIncludes != null ? theIncludes : Collections.emptySet();
++		Set<Include> iterateIncludes = new HashSet<>();
++		for (Include next : includes) {
++			if (next.isRecurse()) {
++				iterateIncludes.add(next);
++			}
++		}
++
++		if (theRule == BundleInclusionRule.BASED_ON_INCLUDES && includes.isEmpty()) {
++			return Collections.emptyList();
++		}
++
++		Set<String> addedResourceIds = new HashSet<>();
++		Set<IBaseResource> addedResources = Collections.newSetFromMap(new IdentityHashMap<>());
++		Set<IBaseResource> containedResources = Collections.newSetFromMap(new IdentityHashMap<>());
++		List<IBaseResource> sources = new ArrayList<>();
++		for (IBaseResource next : theMatches) {
++			if (next == null) {
++				continue;
++			}
++			sources.add(next);
++			addedResources.add(next);
++			String id = toResourceId(next);
++			if (id != null) {
++				addedResourceIds.add(id);
++			}
++			containedResources.addAll(getContainedResources(next));
++		}
++
++		FhirTerser terser = myContext.newTerser();
++		List<IBaseResource> retVal = new ArrayList<>();
++		Set<Include> roundIncludes = includes;
++		while (!sources.isEmpty()) {
++			List<IBaseResource> addedThisRound = new ArrayList<>();
++
++			for (IBaseResource nextSource : sources) {
++				Set<String> containedIds = getContainedResourceIds(nextSource);
++
++				for (ResourceReferenceInfo nextReferenceInfo : terser.getAllResourceReferences(nextSource)) {
++					IBaseResource target =
++							nextReferenceInfo.getResourceReference().getResource();
++					if (target == null || addedResources.contains(target) || containedResources.contains(target)) {
++						continue;
++					}
++					if (isLocalReference(nextReferenceInfo, target, containedIds)) {
++						// Don't add contained resources as top level resources
++						continue;
++					}
++
++					String targetId = toResourceId(target);
++					if (targetId == null || addedResourceIds.contains(targetId)) {
++						continue;
++					}
++
++					if (theRule != null && !theRule.shouldIncludeReferencedResource(nextReferenceInfo, roundIncludes)) {
++						continue;
++					}
++
++					addedResourceIds.add(targetId);
++					addedResources.add(target);
++					containedResources.addAll(getContainedResources(target));
++					addedThisRound.add(target);
++				}
++			}
++
++			retVal.addAll(addedThisRound);
++
++			// Only iterating includes are applied to the resources that were just added
++			sources = addedThisRound;
++			roundIncludes = iterateIncludes;
++			if (theRule == BundleInclusionRule.BASED_ON_INCLUDES && roundIncludes.isEmpty()) {
++				break;
++			}
++		}
++
++		return retVal;
++	}
++
++	private static boolean isLocalReference(
++			ResourceReferenceInfo theReferenceInfo, IBaseResource theTarget, Set<String> theContainedIds) {
++		IIdType targetId = theTarget.getIdElement();
++		if (targetId == null || targetId.isEmpty() || !targetId.hasIdPart() || targetId.isLocal()) {
++			return true;
++		}
++		if (theContainedIds.contains(targetId.getValue())) {
++			return true;
++		}
++		IIdType referenceElement = theReferenceInfo.getResourceReference().getReferenceElement();
++		return referenceElement != null && referenceElement.isLocal();
++	}
++
++	/**
++	 * Returns an ID for the resource in the form <code>[resource type]/[id]</code>, ignoring
++	 * any base URL and version, or <code>null</code> if the resource has no ID.
++	 */
++	@Nullable
++	private String toResourceId(IBaseResource theResource) {
++		IIdType id = theResource.getIdElement();
++		if (id == null || id.isEmpty() || !id.hasIdPart()) {
++			return null;
++		}
++		return myContext.getResourceType(theResource) + "/" + id.getIdPart();
++	}
++
++	private static List<? extends IBaseResource> getContainedResources(IBaseResource theResource) {
++		if (theResource instanceof IResource) {
++			return ((IResource) theResource).getContained().getContainedResources();
++		}
++		if (theResource instanceof IDomainResource) {
++			return ((IDomainResource) theResource).getContained();
++		}
++		return Collections.emptyList();
++	}
++
++	private static Set<String> getContainedResourceIds(IBaseResource theResource) {
++		Set<String> retVal = new HashSet<>();
++		for (IBaseResource next : getContainedResources(theResource)) {
++			IIdType id = next.getIdElement();
++			if (id != null && !id.isEmpty() && id.getValue() != null) {
++				retVal.add(id.getValue());
++			}
++		}
++		return retVal;
++	}
++}
+diff --git a/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/FhirTerser.java b/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/FhirTerser.java
+index b1e31a5..38c4c73 100644
+--- a/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/FhirTerser.java
++++ b/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/FhirTerser.java
+@@ -359,7 +359,7 @@ public class FhirTerser {
+ 				}
+ 				if (IBaseReference.class.isAssignableFrom(theElement.getClass())) {
+ 					retVal.add(new ResourceReferenceInfo(
+-							myContext, theOuterResource, thePathToElement, (IBaseReference) theElement));
++							myContext, theOuterResource, theResource, thePathToElement, (IBaseReference) theElement));
+ 				}
+ 			}
+ 		});
+diff --git a/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/IncludeReferenceMatcher.java b/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/IncludeReferenceMatcher.java
+new file mode 100644
+index 0000000..7bad184
+--- /dev/null
++++ b/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/IncludeReferenceMatcher.java
+@@ -0,0 +1,193 @@
++/*-
++ * #%L
++ * HAPI FHIR - Core Library
++ * %%
++ * Copyright (C) 2014 - 2026 Smile CDR, Inc.
++ * %%
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ * #L%
++ */
++package ca.uhn.fhir.util;
++
++import ca.uhn.fhir.context.FhirContext;
++import ca.uhn.fhir.context.RuntimeResourceDefinition;
++import ca.uhn.fhir.context.RuntimeSearchParam;
++import ca.uhn.fhir.model.api.Include;
++import ca.uhn.fhir.rest.api.RestSearchParameterTypeEnum;
++import jakarta.annotation.Nonnull;
++import jakarta.annotation.Nullable;
++import org.hl7.fhir.instance.model.api.IBase;
++import org.hl7.fhir.instance.model.api.IBaseReference;
++import org.hl7.fhir.instance.model.api.IBaseResource;
++import org.hl7.fhir.instance.model.api.IIdType;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++
++import static org.apache.commons.lang3.StringUtils.isBlank;
++import static org.apache.commons.lang3.StringUtils.isNotBlank;
++
++/**
++ * Decides whether an <code>_include</code> value selects a given reference of a given resource, following
++ * the "Including other resources in result" section of the FHIR search specification.
++ * <p>
++ * An <code>_include</code> value names a source type, a search parameter of type reference on that type,
++ * and optionally a target type, e.g. <code>MedicationRequest:medication</code> or
++ * <code>Patient:general-practitioner:Practitioner</code>:
++ * </p>
++ * <ul>
++ *     <li>It only selects references of resources of the source type.</li>
++ *     <li>The search parameter's own definition (its path expression and its list of target types) decides
++ *     which references it selects. For example, <code>Observation:patient</code> selects the subject of an
++ *     Observation only when that subject is a Patient.</li>
++ *     <li>A search parameter name of <code>*</code> stands for every reference search parameter of the
++ *     source type.</li>
++ *     <li>If a target type is given, only references to resources of that type are selected.</li>
++ *     <li>A bare <code>*</code> selects every reference.</li>
++ * </ul>
++ * <p>
++ * Whether an include is applied to a given resource at all (<code>_include</code> applies to the search
++ * matches only, <code>_include:iterate</code> also applies to included resources) is up to the caller.
++ * </p>
++ *
++ * @since 9.2.0
++ */
++// Created by Claude Opus 5.5
++public class IncludeReferenceMatcher {
++
++	private final FhirContext myContext;
++	private final SearchParamPathEvaluator myPathEvaluator;
++
++	/**
++	 * Constructor
++	 *
++	 * @param theContext The FHIR context
++	 */
++	public IncludeReferenceMatcher(@Nonnull FhirContext theContext) {
++		myContext = theContext;
++		myPathEvaluator = new SearchParamPathEvaluator(theContext);
++	}
++
++	/**
++	 * Does the given <code>_include</code> value select the given reference, which is held by the given resource?
++	 *
++	 * @param theSource    The resource that holds the reference
++	 * @param theReference The reference
++	 * @param theInclude   The <code>_include</code> value
++	 * @return <code>true</code> if the include selects the reference
++	 */
++	public boolean matches(
++			@Nonnull IBaseResource theSource, @Nonnull IBaseReference theReference, @Nonnull Include theInclude) {
++		String value = theInclude.getValue();
++		if ("*".equals(value)) {
++			return true;
++		}
++
++		String sourceType = theInclude.getParamType();
++		String paramName = theInclude.getParamName();
++		if (isBlank(sourceType) || isBlank(paramName)) {
++			return false;
++		}
++		if (!sourceType.equals(myContext.getResourceType(theSource))) {
++			return false;
++		}
++
++		String targetType = theInclude.getParamTargetType();
++		if (isNotBlank(targetType) && !targetType.equals(getTargetResourceType(theReference))) {
++			return false;
++		}
++
++		for (RuntimeSearchParam next : getSearchParams(theSource, paramName)) {
++			if (selects(theSource, theReference, next)) {
++				return true;
++			}
++		}
++		return false;
++	}
++
++	/**
++	 * Does the given search parameter select the given reference, which is held by the given resource?
++	 * The search parameter's path expression is evaluated against the resource, and its list of target
++	 * types (if it has one) limits the types of the targets it selects.
++	 *
++	 * @param theSource      The resource that holds the reference
++	 * @param theReference   The reference
++	 * @param theSearchParam The search parameter, which should be of type reference
++	 * @return <code>true</code> if the search parameter selects the reference
++	 */
++	public boolean selects(
++			@Nonnull IBaseResource theSource,
++			@Nonnull IBaseReference theReference,
++			@Nonnull RuntimeSearchParam theSearchParam) {
++		if (theSearchParam.getParamType() != RestSearchParameterTypeEnum.REFERENCE
++				|| isBlank(theSearchParam.getPath())) {
++			return false;
++		}
++
++		String targetType = getTargetResourceType(theReference);
++		if (targetType != null
++				&& !theSearchParam.getTargets().isEmpty()
++				&& !theSearchParam.getTargets().contains(targetType)) {
++			return false;
++		}
++
++		IBaseResource targetResource = theReference.getResource();
++		for (IBase next : myPathEvaluator.evaluate(theSource, theSearchParam.getPath())) {
++			if (next == theReference) {
++				return true;
++			}
++			if (targetResource != null && next == targetResource) {
++				// The path ended in resolve()
++				return true;
++			}
++		}
++		return false;
++	}
++
++	private List<RuntimeSearchParam> getSearchParams(IBaseResource theSource, String theParamName) {
++		RuntimeResourceDefinition resourceDefinition = myContext.getResourceDefinition(theSource);
++		if ("*".equals(theParamName)) {
++			List<RuntimeSearchParam> retVal = new ArrayList<>();
++			for (RuntimeSearchParam next : resourceDefinition.getSearchParams()) {
++				if (next.getParamType() == RestSearchParameterTypeEnum.REFERENCE) {
++					retVal.add(next);
++				}
++			}
++			return retVal;
++		}
++
++		RuntimeSearchParam searchParam = resourceDefinition.getSearchParam(theParamName);
++		if (searchParam == null || searchParam.getParamType() != RestSearchParameterTypeEnum.REFERENCE) {
++			return Collections.emptyList();
++		}
++		return Collections.singletonList(searchParam);
++	}
++
++	/**
++	 * Returns the resource type of the target of the given reference: the type of the resource object
++	 * it carries if it carries one, otherwise the type named in the reference (if any)
++	 */
++	@Nullable
++	private String getTargetResourceType(IBaseReference theReference) {
++		IBaseResource target = theReference.getResource();
++		if (target != null) {
++			return myContext.getResourceType(target);
++		}
++		IIdType referenceElement = theReference.getReferenceElement();
++		if (referenceElement != null && referenceElement.hasResourceType()) {
++			return referenceElement.getResourceType();
++		}
++		return null;
++	}
++}
+diff --git a/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/ResourceReferenceInfo.java b/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/ResourceReferenceInfo.java
+index 8460e6f..7e91653 100644
+--- a/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/ResourceReferenceInfo.java
++++ b/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/ResourceReferenceInfo.java
+@@ -20,9 +20,8 @@
+ package ca.uhn.fhir.util;
+ 
+ import ca.uhn.fhir.context.FhirContext;
+-import ca.uhn.fhir.context.RuntimeResourceDefinition;
+-import ca.uhn.fhir.context.RuntimeSearchParam;
+ import ca.uhn.fhir.model.api.Include;
++import jakarta.annotation.Nullable;
+ import org.apache.commons.lang3.builder.ToStringBuilder;
+ import org.apache.commons.lang3.builder.ToStringStyle;
+ import org.hl7.fhir.instance.model.api.IBaseReference;
+@@ -40,14 +39,40 @@ public class ResourceReferenceInfo {
+ 	private String myName;
+ 	private IBaseReference myResource;
+ 	private FhirContext myContext;
++	private final IBaseResource myOwningResourceInstance;
++	private final IBaseResource myRootResource;
+ 
+ 	public ResourceReferenceInfo(
+ 			FhirContext theContext,
+ 			IBaseResource theOwningResource,
+ 			List<String> thePathToElement,
+ 			IBaseReference theElement) {
++		this(theContext, theOwningResource, null, thePathToElement, theElement);
++	}
++
++	/**
++	 * Constructor
++	 *
++	 * @param theContext        The FHIR context
++	 * @param theOwningResource The resource that holds the reference
++	 * @param theRootResource   The resource whose references were being collected when this reference was found,
++	 *                          or <code>null</code> if not known. This is a different resource than
++	 *                          <code>theOwningResource</code> when the reference sits inside a resource that
++	 *                          is embedded in (rather than referenced by an identity from) the root resource.
++	 * @param thePathToElement  The path from the owning resource to the reference
++	 * @param theElement        The reference
++	 * @since 9.2.0
++	 */
++	public ResourceReferenceInfo(
++			FhirContext theContext,
++			IBaseResource theOwningResource,
++			@Nullable IBaseResource theRootResource,
++			List<String> thePathToElement,
++			IBaseReference theElement) {
+ 		myContext = theContext;
+ 		myOwningResource = theContext.getResourceType(theOwningResource);
++		myOwningResourceInstance = theOwningResource;
++		myRootResource = theRootResource;
+ 
+ 		myResource = theElement;
+ 		if (thePathToElement != null && !thePathToElement.isEmpty()) {
+@@ -78,6 +103,19 @@ public class ResourceReferenceInfo {
+ 		return myResource;
+ 	}
+ 
++	/**
++	 * Returns the resource that holds this reference
++	 *
++	 * @since 9.2.0
++	 */
++	public IBaseResource getOwningResource() {
++		return myOwningResourceInstance;
++	}
++
++	/**
++	 * Returns <code>true</code> if any of the given <code>_include</code> values selects this
++	 * reference. See {@link #matchesInclude(Include)} for the rules.
++	 */
+ 	public boolean matchesIncludeSet(Set<Include> theIncludes) {
+ 		if (theIncludes == null) return false;
+ 		for (Include include : theIncludes) {
+@@ -86,33 +124,42 @@ public class ResourceReferenceInfo {
+ 		return false;
+ 	}
+ 
++	/**
++	 * Returns <code>true</code> if the given <code>_include</code> value selects this reference.
++	 * <ul>
++	 *     <li>A bare <code>*</code> selects every reference.</li>
++	 *     <li>A value in the form <code>[source type]:[search parameter]</code> or
++	 *     <code>[source type]:[search parameter]:[target type]</code> selects the references of a
++	 *     resource of the source type that the reference search parameter selects, according to the search
++	 *     parameter's own definition (including any limit it puts on the type of the target). A search parameter
++	 *     name of <code>*</code> stands for every reference search parameter of the source type. If a target type
++	 *     is given, only references to resources of that type are selected.</li>
++	 *     <li>Only references held directly by the resource being examined are selected by such a value, not
++	 *     references held by resources embedded in it.</li>
++	 * </ul>
++	 * <p>
++	 * Whether the include should be applied to the resource holding this reference at all
++	 * (i.e. <code>_include</code> vs. <code>_include:iterate</code>) is not considered here.
++	 * </p>
++	 */
+ 	public boolean matchesInclude(Include theInclude) {
+-		if (theInclude.getValue().equals("*")) {
++		String value = theInclude.getValue();
++		if (value == null) {
++			return false;
++		}
++		if (value.equals("*")) {
+ 			return true;
+ 		}
+-		int colonIndex = theInclude.getValue().indexOf(':');
++		int colonIndex = value.indexOf(':');
+ 		if (colonIndex != -1) {
+ 			// DSTU2+ style
+-			String resourceName = theInclude.getValue().substring(0, colonIndex);
+-			String paramName = theInclude.getValue().substring(colonIndex + 1);
+-			RuntimeResourceDefinition resourceDef = myContext.getResourceDefinition(resourceName);
+-			if (resourceDef != null) {
+-				RuntimeSearchParam searchParamDef = resourceDef.getSearchParam(paramName);
+-				if (searchParamDef != null) {
+-					final String completeName = myOwningResource + "." + myName;
+-					boolean matched = false;
+-					for (String s : searchParamDef.getPathsSplit()) {
+-						if (s.equals(completeName) || s.startsWith(completeName + ".")) {
+-							matched = true;
+-							break;
+-						}
+-					}
+-					return matched;
+-				}
++			if (myRootResource != null && myRootResource != myOwningResourceInstance) {
++				// The reference is held by a resource that is embedded in the resource being examined
++				return false;
+ 			}
+-			return false;
++			return new IncludeReferenceMatcher(myContext).matches(myOwningResourceInstance, myResource, theInclude);
+ 		}
+ 		// DSTU1 style
+-		return (theInclude.getValue().equals(myOwningResource + '.' + myName));
++		return (value.equals(myOwningResource + '.' + myName));
+ 	}
+ }
+diff --git a/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/SearchParamPathEvaluator.java b/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/SearchParamPathEvaluator.java
+new file mode 100644
+index 0000000..63a7bc7
+--- /dev/null
++++ b/hapi-fhir-base/src/main/java/ca/uhn/fhir/util/SearchParamPathEvaluator.java
+@@ -0,0 +1,1045 @@
++/*-
++ * #%L
++ * HAPI FHIR - Core Library
++ * %%
++ * Copyright (C) 2014 - 2026 Smile CDR, Inc.
++ * %%
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ * #L%
++ */
++package ca.uhn.fhir.util;
++
++import ca.uhn.fhir.context.BaseRuntimeChildDefinition;
++import ca.uhn.fhir.context.BaseRuntimeElementCompositeDefinition;
++import ca.uhn.fhir.context.BaseRuntimeElementDefinition;
++import ca.uhn.fhir.context.FhirContext;
++import ca.uhn.fhir.context.RuntimeChildChoiceDefinition;
++import ca.uhn.fhir.model.api.ExtensionDt;
++import ca.uhn.fhir.model.api.ISupportsUndeclaredExtensions;
++import jakarta.annotation.Nonnull;
++import jakarta.annotation.Nullable;
++import org.hl7.fhir.instance.model.api.IBase;
++import org.hl7.fhir.instance.model.api.IBaseExtension;
++import org.hl7.fhir.instance.model.api.IBaseHasExtensions;
++import org.hl7.fhir.instance.model.api.IBaseReference;
++import org.hl7.fhir.instance.model.api.IBaseResource;
++import org.hl7.fhir.instance.model.api.IIdType;
++import org.hl7.fhir.instance.model.api.IPrimitiveType;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++import java.util.Map;
++import java.util.Optional;
++import java.util.concurrent.ConcurrentHashMap;
++
++/**
++ * Evaluates the path expression of a search parameter against a resource, without needing a
++ * FHIRPath engine (which is not available for every FHIR version, and which needs references to
++ * be resolvable through a reference string).
++ * <p>
++ * Only the subset of FHIRPath that search parameter definitions use is supported: navigation
++ * (including choice elements, either by their base name or by their typed name), unions,
++ * <code>is</code>/<code>as</code> (as operators and as functions), <code>ofType()</code>,
++ * <code>where()</code>, <code>resolve()</code>, <code>extension()</code>, <code>hasExtension()</code>,
++ * <code>exists()</code>, <code>empty()</code>, <code>not()</code>, <code>first()</code>, indexers,
++ * equality and <code>and</code>/<code>or</code>. An expression that uses anything else selects nothing.
++ * </p>
++ * <p>
++ * <code>resolve()</code> resolves a reference to the resource object it carries. If the reference
++ * carries no resource object, the result can still be tested for its type using the type in the
++ * reference.
++ * </p>
++ */
++// Created by Claude Opus 5.5
++class SearchParamPathEvaluator {
++
++	private static final Logger ourLog = LoggerFactory.getLogger(SearchParamPathEvaluator.class);
++	private static final Map<String, Optional<Expr>> ourParsedExpressions = new ConcurrentHashMap<>();
++
++	private final FhirContext myContext;
++
++	SearchParamPathEvaluator(FhirContext theContext) {
++		myContext = theContext;
++	}
++
++	/**
++	 * Evaluates the given path against the given resource and returns the elements (and/or resources)
++	 * it selects. An empty list is returned if the expression can not be parsed or uses an unsupported
++	 * construct.
++	 */
++	@Nonnull
++	List<IBase> evaluate(@Nonnull IBaseResource theResource, @Nonnull String thePath) {
++		Optional<Expr> parsed = ourParsedExpressions.computeIfAbsent(thePath, SearchParamPathEvaluator::parse);
++		if (parsed.isEmpty()) {
++			return Collections.emptyList();
++		}
++
++		EvalContext context = new EvalContext(myContext);
++		Node root = new Node(theResource, myContext.getResourceDefinition(theResource));
++		List<Object> result = parsed.get().eval(context, Collections.singletonList(root));
++		if (context.myUnsupported) {
++			ourLog.debug("Path expression uses an unsupported construct: {}", thePath);
++			return Collections.emptyList();
++		}
++
++		List<IBase> retVal = new ArrayList<>(result.size());
++		for (Object next : result) {
++			if (next instanceof Node) {
++				retVal.add(((Node) next).myValue);
++			}
++		}
++		return retVal;
++	}
++
++	private static Optional<Expr> parse(String thePath) {
++		Parser parser = new Parser(thePath);
++		Expr retVal = parser.parseAll();
++		if (retVal == null) {
++			ourLog.debug("Unable to parse path expression: {}", thePath);
++		}
++		return Optional.ofNullable(retVal);
++	}
++
++	/*
++	 * ********************************************************************
++	 * Evaluation
++	 * ********************************************************************
++	 */
++
++	/**
++	 * An element (or resource) of the resource being evaluated
++	 */
++	private static class Node {
++		private final IBase myValue;
++		private final BaseRuntimeElementDefinition<?> myDefinition;
++
++		private Node(IBase theValue, BaseRuntimeElementDefinition<?> theDefinition) {
++			myValue = theValue;
++			myDefinition = theDefinition;
++		}
++	}
++
++	/**
++	 * The result of <code>resolve()</code> on a reference that does not carry a resource object, but
++	 * whose reference names the type of its target
++	 */
++	private static class UnresolvedTarget {
++		private final String myResourceType;
++
++		private UnresolvedTarget(String theResourceType) {
++			myResourceType = theResourceType;
++		}
++	}
++
++	private abstract static class Expr {
++		abstract List<Object> eval(EvalContext theContext, List<Object> theFocus);
++	}
++
++	private static Boolean toBoolean(List<Object> theValues) {
++		if (theValues.isEmpty()) {
++			return null;
++		}
++		if (theValues.size() == 1 && theValues.get(0) instanceof Boolean) {
++			return (Boolean) theValues.get(0);
++		}
++		return Boolean.TRUE;
++	}
++
++	private static List<Object> booleanResult(Boolean theValue) {
++		if (theValue == null) {
++			return Collections.emptyList();
++		}
++		return Collections.singletonList(theValue);
++	}
++
++	private static boolean sameItem(Object theA, Object theB) {
++		if (theA instanceof Node && theB instanceof Node) {
++			return ((Node) theA).myValue == ((Node) theB).myValue;
++		}
++		return theA.equals(theB);
++	}
++
++	@Nullable
++	private static String toStringValue(Object theValue) {
++		if (theValue instanceof Node) {
++			IBase value = ((Node) theValue).myValue;
++			if (value instanceof IPrimitiveType) {
++				return ((IPrimitiveType<?>) value).getValueAsString();
++			}
++			return null;
++		}
++		if (theValue instanceof UnresolvedTarget) {
++			return null;
++		}
++		return theValue.toString();
++	}
++
++	private static class EvalContext {
++		private final FhirContext myContext;
++		private boolean myUnsupported;
++
++		private EvalContext(FhirContext theContext) {
++			myContext = theContext;
++		}
++
++		private boolean isType(Object theItem, String theTypeName) {
++			String typeName = theTypeName;
++			int dotIdx = typeName.lastIndexOf('.');
++			if (dotIdx != -1) {
++				// e.g. FHIR.Patient
++				typeName = typeName.substring(dotIdx + 1);
++			}
++
++			if (theItem instanceof UnresolvedTarget) {
++				return typeName.equals(((UnresolvedTarget) theItem).myResourceType) || isAnyResourceType(typeName);
++			}
++			if (theItem instanceof String) {
++				return typeName.equalsIgnoreCase("string");
++			}
++			if (theItem instanceof Boolean) {
++				return typeName.equalsIgnoreCase("boolean");
++			}
++			if (theItem instanceof Integer) {
++				return typeName.equalsIgnoreCase("integer");
++			}
++			if (!(theItem instanceof Node)) {
++				return false;
++			}
++
++			IBase value = ((Node) theItem).myValue;
++			if (value instanceof IBaseResource) {
++				return typeName.equals(myContext.getResourceType((IBaseResource) value)) || isAnyResourceType(typeName);
++			}
++			if (value instanceof IBaseReference) {
++				return typeName.equalsIgnoreCase("Reference") || typeName.equalsIgnoreCase("ResourceReference");
++			}
++			if (value instanceof IBaseExtension) {
++				return typeName.equalsIgnoreCase("Extension");
++			}
++			BaseRuntimeElementDefinition<?> definition = getDefinition((Node) theItem);
++			return definition != null && typeName.equalsIgnoreCase(definition.getName());
++		}
++
++		private static boolean isAnyResourceType(String theTypeName) {
++			return "Resource".equals(theTypeName) || "DomainResource".equals(theTypeName);
++		}
++
++		@Nullable
++		private BaseRuntimeElementDefinition<?> getDefinition(Node theNode) {
++			if (theNode.myDefinition != null) {
++				return theNode.myDefinition;
++			}
++			if (theNode.myValue instanceof IBaseResource) {
++				return myContext.getResourceDefinition((IBaseResource) theNode.myValue);
++			}
++			return myContext.getElementDefinition(theNode.myValue.getClass());
++		}
++
++		private void addChildren(Node theNode, String theName, List<Object> theOutput) {
++			IBase value = theNode.myValue;
++
++			if (value instanceof IBaseExtension && theName.startsWith("value")) {
++				Object extensionValue = ((IBaseExtension<?, ?>) value).getValue();
++				if (extensionValue instanceof IBase) {
++					Node valueNode = new Node((IBase) extensionValue, null);
++					String typeSuffix = theName.substring("value".length());
++					if (typeSuffix.isEmpty() || isType(valueNode, typeSuffix)) {
++						theOutput.add(valueNode);
++					}
++				}
++				return;
++			}
++
++			if ("extension".equals(theName)) {
++				addExtensions(value, null, theOutput);
++				return;
++			}
++
++			BaseRuntimeElementDefinition<?> definition = getDefinition(theNode);
++			if (!(definition instanceof BaseRuntimeElementCompositeDefinition)) {
++				return;
++			}
++			BaseRuntimeElementCompositeDefinition<?> compositeDefinition =
++					(BaseRuntimeElementCompositeDefinition<?>) definition;
++
++			boolean filterByTypedChoiceName = false;
++			BaseRuntimeChildDefinition child = compositeDefinition.getChildByName(theName);
++			if (child == null) {
++				// A choice element named by its base name, e.g. "value" for "value[x]"
++				child = compositeDefinition.getChildByName(theName + "[x]");
++			} else if (child instanceof RuntimeChildChoiceDefinition && !theName.equals(child.getElementName())) {
++				// A choice element named by one of its typed names, e.g. "valueReference"
++				filterByTypedChoiceName = true;
++			}
++			if (child == null) {
++				return;
++			}
++
++			List<? extends IBase> values = child.getAccessor().getValues(value);
++			if (values == null) {
++				return;
++			}
++			for (IBase next : values) {
++				if (next == null) {
++					continue;
++				}
++				if (filterByTypedChoiceName && !theName.equals(getTypedChoiceName(child, next))) {
++					continue;
++				}
++				theOutput.add(new Node(next, getChildDefinition(child, next)));
++			}
++		}
++
++		@Nullable
++		@SuppressWarnings("unchecked")
++		private static String getTypedChoiceName(BaseRuntimeChildDefinition theChild, IBase theValue) {
++			Class<?> type = theValue.getClass();
++			while (type != null && IBase.class.isAssignableFrom(type)) {
++				String retVal = theChild.getChildNameByDatatype((Class<? extends IBase>) type);
++				if (retVal != null) {
++					return retVal;
++				}
++				type = type.getSuperclass();
++			}
++			if (theValue instanceof IBaseReference) {
++				return theChild.getElementName() + "Reference";
++			}
++			return null;
++		}
++
++		@Nullable
++		@SuppressWarnings("unchecked")
++		private BaseRuntimeElementDefinition<?> getChildDefinition(
++				BaseRuntimeChildDefinition theChild, IBase theValue) {
++			if (theValue instanceof IBaseResource) {
++				return myContext.getResourceDefinition((IBaseResource) theValue);
++			}
++			Class<?> type = theValue.getClass();
++			while (type != null && IBase.class.isAssignableFrom(type)) {
++				BaseRuntimeElementDefinition<?> retVal =
++						theChild.getChildElementDefinitionByDatatype((Class<? extends IBase>) type);
++				if (retVal != null) {
++					return retVal;
++				}
++				type = type.getSuperclass();
++			}
++			// Will be looked up from the context if needed
++			return null;
++		}
++
++		private static void addExtensions(IBase theElement, @Nullable String theUrl, List<Object> theOutput) {
++			if (theElement instanceof IBaseHasExtensions) {
++				for (IBaseExtension<?, ?> next : ((IBaseHasExtensions) theElement).getExtension()) {
++					if (theUrl == null || theUrl.equals(next.getUrl())) {
++						theOutput.add(new Node(next, null));
++					}
++				}
++			} else if (theElement instanceof ISupportsUndeclaredExtensions) {
++				for (ExtensionDt next : ((ISupportsUndeclaredExtensions) theElement).getUndeclaredExtensions()) {
++					if (theUrl == null || theUrl.equals(next.getUrl())) {
++						theOutput.add(new Node(next, null));
++					}
++				}
++			}
++		}
++
++		private void addResolved(Object theItem, List<Object> theOutput) {
++			if (!(theItem instanceof Node) || !(((Node) theItem).myValue instanceof IBaseReference)) {
++				return;
++			}
++			IBaseReference reference = (IBaseReference) ((Node) theItem).myValue;
++			IBaseResource target = reference.getResource();
++			if (target != null) {
++				theOutput.add(new Node(target, myContext.getResourceDefinition(target)));
++				return;
++			}
++			IIdType referenceElement = reference.getReferenceElement();
++			if (referenceElement != null && referenceElement.hasResourceType()) {
++				theOutput.add(new UnresolvedTarget(referenceElement.getResourceType()));
++			}
++		}
++	}
++
++	/**
++	 * A member name, e.g. <code>subject</code>, or a type name at the start of a path,
++	 * e.g. <code>Observation</code>
++	 */
++	private static class MemberExpr extends Expr {
++		private final String myName;
++		private final boolean myStartOfPath;
++
++		private MemberExpr(String theName, boolean theStartOfPath) {
++			myName = theName;
++			myStartOfPath = theStartOfPath;
++		}
++
++		@Override
++		List<Object> eval(EvalContext theContext, List<Object> theFocus) {
++			List<Object> retVal = new ArrayList<>();
++			if ("$this".equals(myName)) {
++				retVal.addAll(theFocus);
++				return retVal;
++			}
++			if (myName.startsWith("$") || myName.startsWith("%")) {
++				theContext.myUnsupported = true;
++				return retVal;
++			}
++
++			boolean typeName = myStartOfPath && Character.isUpperCase(myName.charAt(0));
++			for (Object next : theFocus) {
++				if (typeName) {
++					if (theContext.isType(next, myName)) {
++						retVal.add(next);
++					}
++				} else if (next instanceof Node) {
++					theContext.addChildren((Node) next, myName, retVal);
++				}
++			}
++			return retVal;
++		}
++	}
++
++	private static class FunctionExpr extends Expr {
++		private final String myName;
++		private final List<Expr> myArguments;
++
++		private FunctionExpr(String theName, List<Expr> theArguments) {
++			myName = theName;
++			myArguments = theArguments;
++		}
++
++		@Nullable
++		private String typeNameArgument() {
++			if (myArguments.size() != 1) {
++				return null;
++			}
++			Expr argument = myArguments.get(0);
++			if (argument instanceof MemberExpr) {
++				return ((MemberExpr) argument).myName;
++			}
++			if (argument instanceof PathExpr && ((PathExpr) argument).myRight instanceof MemberExpr) {
++				return ((MemberExpr) ((PathExpr) argument).myRight).myName;
++			}
++			return null;
++		}
++
++		@Nullable
++		private String stringArgument(EvalContext theContext, List<Object> theFocus) {
++			if (myArguments.size() != 1) {
++				return null;
++			}
++			List<Object> values = myArguments.get(0).eval(theContext, theFocus);
++			if (values.size() != 1) {
++				return null;
++			}
++			return toStringValue(values.get(0));
++		}
++
++		private List<Object> where(EvalContext theContext, List<Object> theFocus) {
++			List<Object> retVal = new ArrayList<>();
++			for (Object next : theFocus) {
++				Boolean criteria = toBoolean(myArguments.get(0).eval(theContext, Collections.singletonList(next)));
++				if (Boolean.TRUE.equals(criteria)) {
++					retVal.add(next);
++				}
++			}
++			return retVal;
++		}
++
++		@Override
++		List<Object> eval(EvalContext theContext, List<Object> theFocus) {
++			List<Object> retVal = new ArrayList<>();
++			switch (myName) {
++				case "where":
++					if (myArguments.size() != 1) {
++						break;
++					}
++					return where(theContext, theFocus);
++				case "exists":
++					if (myArguments.isEmpty()) {
++						return booleanResult(!theFocus.isEmpty());
++					}
++					if (myArguments.size() != 1) {
++						break;
++					}
++					return booleanResult(!where(theContext, theFocus).isEmpty());
++				case "empty":
++					if (!myArguments.isEmpty()) {
++						break;
++					}
++					return booleanResult(theFocus.isEmpty());
++				case "not": {
++					if (!myArguments.isEmpty()) {
++						break;
++					}
++					Boolean value = toBoolean(theFocus);
++					return booleanResult(value == null ? null : !value);
++				}
++				case "first":
++					if (!myArguments.isEmpty()) {
++						break;
++					}
++					if (!theFocus.isEmpty()) {
++						retVal.add(theFocus.get(0));
++					}
++					return retVal;
++				case "resolve":
++					if (!myArguments.isEmpty()) {
++						break;
++					}
++					for (Object next : theFocus) {
++						theContext.addResolved(next, retVal);
++					}
++					return retVal;
++				case "as":
++				case "ofType": {
++					String typeName = typeNameArgument();
++					if (typeName == null) {
++						break;
++					}
++					for (Object next : theFocus) {
++						if (theContext.isType(next, typeName)) {
++							retVal.add(next);
++						}
++					}
++					return retVal;
++				}
++				case "is": {
++					String typeName = typeNameArgument();
++					if (typeName == null) {
++						break;
++					}
++					if (theFocus.isEmpty()) {
++						return retVal;
++					}
++					return booleanResult(theContext.isType(theFocus.get(0), typeName));
++				}
++				case "extension": {
++					String url = stringArgument(theContext, theFocus);
++					if (url == null) {
++						break;
++					}
++					for (Object next : theFocus) {
++						if (next instanceof Node) {
++							EvalContext.addExtensions(((Node) next).myValue, url, retVal);
++						}
++					}
++					return retVal;
++				}
++				case "hasExtension": {
++					String url = stringArgument(theContext, theFocus);
++					if (url == null) {
++						break;
++					}
++					List<Object> extensions = new ArrayList<>();
++					for (Object next : theFocus) {
++						if (next instanceof Node) {
++							EvalContext.addExtensions(((Node) next).myValue, url, extensions);
++						}
++					}
++					return booleanResult(!extensions.isEmpty());
++				}
++				default:
++					break;
++			}
++
++			theContext.myUnsupported = true;
++			return Collections.emptyList();
++		}
++	}
++
++	/**
++	 * <code>left.right</code>
++	 */
++	private static class PathExpr extends Expr {
++		private final Expr myLeft;
++		private final Expr myRight;
++
++		private PathExpr(Expr theLeft, Expr theRight) {
++			myLeft = theLeft;
++			myRight = theRight;
++		}
++
++		@Override
++		List<Object> eval(EvalContext theContext, List<Object> theFocus) {
++			return myRight.eval(theContext, myLeft.eval(theContext, theFocus));
++		}
++	}
++
++	/**
++	 * <code>left[index]</code>
++	 */
++	private static class IndexExpr extends Expr {
++		private final Expr myLeft;
++		private final Expr myIndex;
++
++		private IndexExpr(Expr theLeft, Expr theIndex) {
++			myLeft = theLeft;
++			myIndex = theIndex;
++		}
++
++		@Override
++		List<Object> eval(EvalContext theContext, List<Object> theFocus) {
++			List<Object> values = myLeft.eval(theContext, theFocus);
++			List<Object> index = myIndex.eval(theContext, theFocus);
++			if (index.size() != 1 || !(index.get(0) instanceof Integer)) {
++				theContext.myUnsupported = true;
++				return Collections.emptyList();
++			}
++			int indexValue = (Integer) index.get(0);
++			if (indexValue < 0 || indexValue >= values.size()) {
++				return Collections.emptyList();
++			}
++			return Collections.singletonList(values.get(indexValue));
++		}
++	}
++
++	private static class UnionExpr extends Expr {
++		private final Expr myLeft;
++		private final Expr myRight;
++
++		private UnionExpr(Expr theLeft, Expr theRight) {
++			myLeft = theLeft;
++			myRight = theRight;
++		}
++
++		@Override
++		List<Object> eval(EvalContext theContext, List<Object> theFocus) {
++			List<Object> retVal = new ArrayList<>(myLeft.eval(theContext, theFocus));
++			for (Object next : myRight.eval(theContext, theFocus)) {
++				if (retVal.stream().noneMatch(t -> sameItem(t, next))) {
++					retVal.add(next);
++				}
++			}
++			return retVal;
++		}
++	}
++
++	/**
++	 * <code>expr is Type</code> and <code>expr as Type</code>
++	 */
++	private static class TypeExpr extends Expr {
++		private final Expr myExpression;
++		private final boolean myIs;
++		private final String myTypeName;
++
++		private TypeExpr(Expr theExpression, boolean theIs, String theTypeName) {
++			myExpression = theExpression;
++			myIs = theIs;
++			myTypeName = theTypeName;
++		}
++
++		@Override
++		List<Object> eval(EvalContext theContext, List<Object> theFocus) {
++			List<Object> values = myExpression.eval(theContext, theFocus);
++			if (myIs) {
++				if (values.isEmpty()) {
++					return Collections.emptyList();
++				}
++				return booleanResult(theContext.isType(values.get(0), myTypeName));
++			}
++			List<Object> retVal = new ArrayList<>();
++			for (Object next : values) {
++				if (theContext.isType(next, myTypeName)) {
++					retVal.add(next);
++				}
++			}
++			return retVal;
++		}
++	}
++
++	/**
++	 * <code>a = b</code> and <code>a != b</code>
++	 */
++	private static class EqualityExpr extends Expr {
++		private final Expr myLeft;
++		private final Expr myRight;
++		private final boolean myNegate;
++
++		private EqualityExpr(Expr theLeft, Expr theRight, boolean theNegate) {
++			myLeft = theLeft;
++			myRight = theRight;
++			myNegate = theNegate;
++		}
++
++		@Override
++		List<Object> eval(EvalContext theContext, List<Object> theFocus) {
++			List<Object> left = myLeft.eval(theContext, theFocus);
++			List<Object> right = myRight.eval(theContext, theFocus);
++			if (left.isEmpty() || right.isEmpty()) {
++				return Collections.emptyList();
++			}
++			boolean equal = left.size() == right.size();
++			for (int i = 0; equal && i < left.size(); i++) {
++				String leftValue = toStringValue(left.get(i));
++				String rightValue = toStringValue(right.get(i));
++				equal = leftValue != null && leftValue.equals(rightValue);
++			}
++			return booleanResult(equal != myNegate);
++		}
++	}
++
++	/**
++	 * <code>a and b</code> and <code>a or b</code>
++	 */
++	private static class BooleanExpr extends Expr {
++		private final Expr myLeft;
++		private final Expr myRight;
++		private final boolean myAnd;
++
++		private BooleanExpr(Expr theLeft, Expr theRight, boolean theAnd) {
++			myLeft = theLeft;
++			myRight = theRight;
++			myAnd = theAnd;
++		}
++
++		@Override
++		List<Object> eval(EvalContext theContext, List<Object> theFocus) {
++			Boolean left = toBoolean(myLeft.eval(theContext, theFocus));
++			Boolean right = toBoolean(myRight.eval(theContext, theFocus));
++			if (myAnd) {
++				if (Boolean.FALSE.equals(left) || Boolean.FALSE.equals(right)) {
++					return booleanResult(false);
++				}
++				if (left == null || right == null) {
++					return Collections.emptyList();
++				}
++				return booleanResult(true);
++			}
++			if (Boolean.TRUE.equals(left) || Boolean.TRUE.equals(right)) {
++				return booleanResult(true);
++			}
++			if (left == null || right == null) {
++				return Collections.emptyList();
++			}
++			return booleanResult(false);
++		}
++	}
++
++	private static class LiteralExpr extends Expr {
++		private final Object myValue;
++
++		private LiteralExpr(Object theValue) {
++			myValue = theValue;
++		}
++
++		@Override
++		List<Object> eval(EvalContext theContext, List<Object> theFocus) {
++			return Collections.singletonList(myValue);
++		}
++	}
++
++	/*
++	 * ********************************************************************
++	 * Parsing
++	 * ********************************************************************
++	 */
++
++	private enum TokenType {
++		IDENTIFIER,
++		STRING,
++		NUMBER,
++		SYMBOL
++	}
++
++	private static class Token {
++		private final TokenType myType;
++		private final String myText;
++
++		private Token(TokenType theType, String theText) {
++			myType = theType;
++			myText = theText;
++		}
++	}
++
++	/**
++	 * A recursive descent parser. Every parse method returns <code>null</code> if the
++	 * input can't be parsed.
++	 */
++	private static class Parser {
++		private final String myInput;
++		private final List<Token> myTokens = new ArrayList<>();
++		private int myPosition;
++
++		private Parser(String theInput) {
++			myInput = theInput;
++		}
++
++		@Nullable
++		Expr parseAll() {
++			if (!tokenize()) {
++				return null;
++			}
++			Expr retVal = parseExpression();
++			if (retVal == null || myPosition != myTokens.size()) {
++				return null;
++			}
++			return retVal;
++		}
++
++		private boolean tokenize() {
++			int i = 0;
++			int length = myInput.length();
++			while (i < length) {
++				char next = myInput.charAt(i);
++				if (Character.isWhitespace(next)) {
++					i++;
++				} else if (Character.isLetter(next) || next == '_' || next == '$' || next == '%') {
++					int start = i;
++					i++;
++					while (i < length && (Character.isLetterOrDigit(myInput.charAt(i)) || myInput.charAt(i) == '_')) {
++						i++;
++					}
++					myTokens.add(new Token(TokenType.IDENTIFIER, myInput.substring(start, i)));
++				} else if (next == '`') {
++					int end = myInput.indexOf('`', i + 1);
++					if (end == -1) {
++						return false;
++					}
++					myTokens.add(new Token(TokenType.IDENTIFIER, myInput.substring(i + 1, end)));
++					i = end + 1;
++				} else if (Character.isDigit(next)) {
++					int start = i;
++					while (i < length && Character.isDigit(myInput.charAt(i))) {
++						i++;
++					}
++					myTokens.add(new Token(TokenType.NUMBER, myInput.substring(start, i)));
++				} else if (next == '\'') {
++					StringBuilder b = new StringBuilder();
++					i++;
++					boolean closed = false;
++					while (i < length) {
++						char c = myInput.charAt(i);
++						if (c == '\\' && i + 1 < length) {
++							b.append(myInput.charAt(i + 1));
++							i += 2;
++						} else if (c == '\'') {
++							closed = true;
++							i++;
++							break;
++						} else {
++							b.append(c);
++							i++;
++						}
++					}
++					if (!closed) {
++						return false;
++					}
++					myTokens.add(new Token(TokenType.STRING, b.toString()));
++				} else if (next == '!' && i + 1 < length && myInput.charAt(i + 1) == '=') {
++					myTokens.add(new Token(TokenType.SYMBOL, "!="));
++					i += 2;
++				} else if ("().,[]|=".indexOf(next) != -1) {
++					myTokens.add(new Token(TokenType.SYMBOL, String.valueOf(next)));
++					i++;
++				} else {
++					// Unsupported operator
++					return false;
++				}
++			}
++			return true;
++		}
++
++		@Nullable
++		private Token peek() {
++			return myPosition < myTokens.size() ? myTokens.get(myPosition) : null;
++		}
++
++		@Nullable
++		private Token peek(int theOffset) {
++			int position = myPosition + theOffset;
++			return position < myTokens.size() ? myTokens.get(position) : null;
++		}
++
++		private boolean peekSymbol(String theSymbol) {
++			Token next = peek();
++			return next != null && next.myType == TokenType.SYMBOL && next.myText.equals(theSymbol);
++		}
++
++		private boolean peekKeyword(String theKeyword) {
++			Token next = peek();
++			return next != null && next.myType == TokenType.IDENTIFIER && next.myText.equals(theKeyword);
++		}
++
++		private boolean consumeSymbol(String theSymbol) {
++			if (peekSymbol(theSymbol)) {
++				myPosition++;
++				return true;
++			}
++			return false;
++		}
++
++		@Nullable
++		private Expr parseExpression() {
++			return parseOr();
++		}
++
++		@Nullable
++		private Expr parseOr() {
++			Expr retVal = parseAnd();
++			while (retVal != null && peekKeyword("or")) {
++				myPosition++;
++				Expr right = parseAnd();
++				retVal = right == null ? null : new BooleanExpr(retVal, right, false);
++			}
++			return retVal;
++		}
++
++		@Nullable
++		private Expr parseAnd() {
++			Expr retVal = parseEquality();
++			while (retVal != null && peekKeyword("and")) {
++				myPosition++;
++				Expr right = parseEquality();
++				retVal = right == null ? null : new BooleanExpr(retVal, right, true);
++			}
++			return retVal;
++		}
++
++		@Nullable
++		private Expr parseEquality() {
++			Expr retVal = parseUnion();
++			while (retVal != null && (peekSymbol("=") || peekSymbol("!="))) {
++				boolean negate = peekSymbol("!=");
++				myPosition++;
++				Expr right = parseUnion();
++				retVal = right == null ? null : new EqualityExpr(retVal, right, negate);
++			}
++			return retVal;
++		}
++
++		@Nullable
++		private Expr parseUnion() {
++			Expr retVal = parseType();
++			while (retVal != null && peekSymbol("|")) {
++				myPosition++;
++				Expr right = parseType();
++				retVal = right == null ? null : new UnionExpr(retVal, right);
++			}
++			return retVal;
++		}
++
++		@Nullable
++		private Expr parseType() {
++			Expr retVal = parsePostfix();
++			while (retVal != null && (peekKeyword("is") || peekKeyword("as"))) {
++				Token typeToken = peek(1);
++				if (typeToken == null || typeToken.myType != TokenType.IDENTIFIER) {
++					return null;
++				}
++				boolean is = peekKeyword("is");
++				myPosition += 2;
++				String typeName = typeToken.myText;
++				// Qualified type names, e.g. FHIR.Patient
++				while (peekSymbol(".")
++						&& peek(1) != null
++						&& peek(1).myType == TokenType.IDENTIFIER
++						&& !peekSymbol2("(")) {
++					typeName = peek(1).myText;
++					myPosition += 2;
++				}
++				retVal = new TypeExpr(retVal, is, typeName);
++			}
++			return retVal;
++		}
++
++		private boolean peekSymbol2(String theSymbol) {
++			Token next = peek(2);
++			return next != null && next.myType == TokenType.SYMBOL && next.myText.equals(theSymbol);
++		}
++
++		@Nullable
++		private Expr parsePostfix() {
++			Expr retVal = parseTerm();
++			while (retVal != null) {
++				if (consumeSymbol(".")) {
++					Expr invocation = parseInvocation(false);
++					retVal = invocation == null ? null : new PathExpr(retVal, invocation);
++				} else if (consumeSymbol("[")) {
++					Expr index = parseExpression();
++					if (index == null || !consumeSymbol("]")) {
++						return null;
++					}
++					retVal = new IndexExpr(retVal, index);
++				} else {
++					break;
++				}
++			}
++			return retVal;
++		}
++
++		@Nullable
++		private Expr parseTerm() {
++			Token next = peek();
++			if (next == null) {
++				return null;
++			}
++			if (consumeSymbol("(")) {
++				Expr retVal = parseExpression();
++				if (retVal == null || !consumeSymbol(")")) {
++					return null;
++				}
++				return retVal;
++			}
++			switch (next.myType) {
++				case STRING:
++					myPosition++;
++					return new LiteralExpr(next.myText);
++				case NUMBER:
++					myPosition++;
++					return new LiteralExpr(Integer.valueOf(next.myText));
++				case IDENTIFIER:
++					if ("true".equals(next.myText) || "false".equals(next.myText)) {
++						myPosition++;
++						return new LiteralExpr(Boolean.valueOf(next.myText));
++					}
++					return parseInvocation(true);
++				default:
++					return null;
++			}
++		}
++
++		@Nullable
++		private Expr parseInvocation(boolean theStartOfPath) {
++			Token name = peek();
++			if (name == null || name.myType != TokenType.IDENTIFIER) {
++				return null;
++			}
++			myPosition++;
++			if (!consumeSymbol("(")) {
++				return new MemberExpr(name.myText, theStartOfPath);
++			}
++
++			List<Expr> arguments = new ArrayList<>();
++			if (!consumeSymbol(")")) {
++				while (true) {
++					Expr argument = parseExpression();
++					if (argument == null) {
++						return null;
++					}
++					arguments.add(argument);
++					if (consumeSymbol(")")) {
++						break;
++					}
++					if (!consumeSymbol(",")) {
++						return null;
++					}
++				}
++			}
++			return new FunctionExpr(name.myText, arguments);
++		}
++	}
++}
+diff --git a/hapi-fhir-server/src/main/java/ca/uhn/fhir/rest/server/RestfulServerUtils.java b/hapi-fhir-server/src/main/java/ca/uhn/fhir/rest/server/RestfulServerUtils.java
+index ecc0f09..ce687ed 100644
+--- a/hapi-fhir-server/src/main/java/ca/uhn/fhir/rest/server/RestfulServerUtils.java
++++ b/hapi-fhir-server/src/main/java/ca/uhn/fhir/rest/server/RestfulServerUtils.java
+@@ -397,7 +397,8 @@ public class RestfulServerUtils {
+ 			for (Include nextInclude : theBundleLinks.getIncludes()) {
+ 				if (isNotBlank(nextInclude.getValue())) {
+ 					b.append('&');
+-					b.append(Constants.PARAM_INCLUDE);
++					// Keep the iterate flag so that later pages include the same way as the first one
++					b.append(nextInclude.isRecurse() ? Constants.PARAM_INCLUDE_ITERATE : Constants.PARAM_INCLUDE);
+ 					b.append('=');
+ 					b.append(UrlUtil.escapeUrlParam(nextInclude.getValue()));
+ 				}
+diff --git a/hapi-fhir-server/src/main/java/ca/uhn/fhir/rest/server/method/BaseMethodBinding.java b/hapi-fhir-server/src/main/java/ca/uhn/fhir/rest/server/method/BaseMethodBinding.java
+index 0d5d785..a29cdc7 100644
+--- a/hapi-fhir-server/src/main/java/ca/uhn/fhir/rest/server/method/BaseMethodBinding.java
++++ b/hapi-fhir-server/src/main/java/ca/uhn/fhir/rest/server/method/BaseMethodBinding.java
+@@ -58,6 +58,7 @@ import java.lang.reflect.InvocationTargetException;
+ import java.lang.reflect.Method;
+ import java.util.ArrayList;
+ import java.util.Collection;
++import java.util.Collections;
+ import java.util.HashSet;
+ import java.util.List;
+ import java.util.Set;
+@@ -225,7 +226,7 @@ public abstract class BaseMethodBinding implements IMethodBinding {
+ 		int index = 0;
+ 		boolean match = false;
+ 		for (IParameter parameter : myParameters) {
+-			if (parameter instanceof IncludeParameter) {
++			if (parameter instanceof IncludeParameter && !((IncludeParameter) parameter).isReverse()) {
+ 				match = true;
+ 				break;
+ 			}
+@@ -238,9 +239,15 @@ public abstract class BaseMethodBinding implements IMethodBinding {
+ 			ourLog.warn("index out of parameter range (should never happen");
+ 			return null;
+ 		}
++		if (params[index] == null) {
++			return null;
++		}
+ 		if (params[index] instanceof Set) {
+ 			return (Set<Include>) params[index];
+ 		}
++		if (params[index] instanceof Include) {
++			return Collections.singleton((Include) params[index]);
++		}
+ 		if (params[index] instanceof Iterable) {
+ 			Set includes = new HashSet<Include>();
+ 			for (Object o : (Iterable) params[index]) {
+diff --git a/hapi-fhir-server/src/main/java/ca/uhn/fhir/rest/server/method/PageMethodBinding.java b/hapi-fhir-server/src/main/java/ca/uhn/fhir/rest/server/method/PageMethodBinding.java
+index 2659713..24c716c 100644
+--- a/hapi-fhir-server/src/main/java/ca/uhn/fhir/rest/server/method/PageMethodBinding.java
++++ b/hapi-fhir-server/src/main/java/ca/uhn/fhir/rest/server/method/PageMethodBinding.java
+@@ -31,6 +31,7 @@ import ca.uhn.fhir.rest.api.RestOperationTypeEnum;
+ import ca.uhn.fhir.rest.api.server.IBundleProvider;
+ import ca.uhn.fhir.rest.api.server.IRestfulServer;
+ import ca.uhn.fhir.rest.api.server.RequestDetails;
++import ca.uhn.fhir.rest.param.ParameterUtil;
+ import ca.uhn.fhir.rest.server.IPagingProvider;
+ import ca.uhn.fhir.rest.server.RestfulServerUtils;
+ import ca.uhn.fhir.rest.server.exceptions.InternalErrorException;
+@@ -43,6 +44,7 @@ import org.hl7.fhir.instance.model.api.IBaseResource;
+ 
+ import java.lang.reflect.Method;
+ import java.util.HashSet;
++import java.util.Map;
+ import java.util.Set;
+ 
+ import static org.apache.commons.lang3.StringUtils.isBlank;
+@@ -132,16 +134,7 @@ public class PageMethodBinding extends BaseResourceReturningMethodBinding {
+ 			offset = OffsetCalculator.calculateOffset(theRequest, bundleProvider);
+ 		}
+ 
+-		/**
+-		 * TODO KHS can this be consolidated with PageMethodBinding.getRequestIncludesFromParams ?
+-		 */
+-		Set<Include> includes = new HashSet<>();
+-		String[] reqIncludes = theRequest.getParameters().get(Constants.PARAM_INCLUDE);
+-		if (reqIncludes != null) {
+-			for (String nextInclude : reqIncludes) {
+-				includes.add(new Include(nextInclude));
+-			}
+-		}
++		Set<Include> includes = extractIncludesFromRequest(theRequest);
+ 
+ 		String linkSelfBase = theRequest.getFhirServerBase();
+ 		String completeUrl = theRequest.getCompleteUrl();
+@@ -166,6 +159,38 @@ public class PageMethodBinding extends BaseResourceReturningMethodBinding {
+ 		return responseBundleRequest;
+ 	}
+ 
++	/**
++	 * Returns the <code>_include</code> values of a paging request, which the paging links carry
++	 * as <code>_include</code> (plain) and <code>_include:iterate</code> (or <code>_include:recurse</code>)
++	 * parameters.
++	 */
++	static Set<Include> extractIncludesFromRequest(RequestDetails theRequest) {
++		Set<Include> retVal = new HashSet<>();
++		for (Map.Entry<String, String[]> nextEntry : theRequest.getParameters().entrySet()) {
++			String nextName = nextEntry.getKey();
++			if (nextName == null || !nextName.startsWith(Constants.PARAM_INCLUDE) || nextEntry.getValue() == null) {
++				continue;
++			}
++
++			String qualifier = nextName.substring(Constants.PARAM_INCLUDE.length());
++			boolean iterate;
++			if (qualifier.isEmpty()) {
++				iterate = false;
++			} else if (ParameterUtil.isIncludeIterate(qualifier)) {
++				iterate = true;
++			} else {
++				continue;
++			}
++
++			for (String nextValue : nextEntry.getValue()) {
++				if (isNotBlank(nextValue)) {
++					retVal.add(new Include(nextValue, iterate));
++				}
++			}
++		}
++		return retVal;
++	}
++
+ 	static void callPreHandledHooks(RequestDetails theRequest) {
+ 		HookParams preHandledParams = new HookParams();
+ 		preHandledParams.add(RestOperationTypeEnum.class, theRequest.getRestOperationType());
+diff --git a/hapi-fhir-structures-dstu2.1/src/main/java/org/hl7/fhir/dstu2016may/hapi/rest/server/Dstu2_1BundleFactory.java b/hapi-fhir-structures-dstu2.1/src/main/java/org/hl7/fhir/dstu2016may/hapi/rest/server/Dstu2_1BundleFactory.java
+index 1d37f9a..d91c0c7 100644
+--- a/hapi-fhir-structures-dstu2.1/src/main/java/org/hl7/fhir/dstu2016may/hapi/rest/server/Dstu2_1BundleFactory.java
++++ b/hapi-fhir-structures-dstu2.1/src/main/java/org/hl7/fhir/dstu2016may/hapi/rest/server/Dstu2_1BundleFactory.java
+@@ -29,13 +29,12 @@ import ca.uhn.fhir.model.valueset.BundleTypeEnum;
+ import ca.uhn.fhir.rest.api.BundleLinks;
+ import ca.uhn.fhir.rest.api.Constants;
+ import ca.uhn.fhir.rest.api.IVersionSpecificBundleFactory;
+-import ca.uhn.fhir.util.ResourceReferenceInfo;
++import ca.uhn.fhir.util.BundleIncludeResolver;
+ import jakarta.annotation.Nonnull;
+ import org.hl7.fhir.dstu2016may.model.Bundle;
+ import org.hl7.fhir.dstu2016may.model.Bundle.BundleEntryComponent;
+ import org.hl7.fhir.dstu2016may.model.Bundle.BundleLinkComponent;
+ import org.hl7.fhir.dstu2016may.model.Bundle.SearchEntryMode;
+-import org.hl7.fhir.dstu2016may.model.DomainResource;
+ import org.hl7.fhir.dstu2016may.model.IdType;
+ import org.hl7.fhir.dstu2016may.model.Resource;
+ import org.hl7.fhir.instance.model.api.IAnyResource;
+@@ -46,7 +45,6 @@ import org.hl7.fhir.instance.model.api.IPrimitiveType;
+ import java.math.BigDecimal;
+ import java.util.ArrayList;
+ import java.util.Date;
+-import java.util.HashSet;
+ import java.util.List;
+ import java.util.Set;
+ import java.util.UUID;
+@@ -72,71 +70,10 @@ public class Dstu2_1BundleFactory implements IVersionSpecificBundleFactory {
+ 			Set<Include> theIncludes) {
+ 		ensureBundle();
+ 
+-		List<IAnyResource> includedResources = new ArrayList<IAnyResource>();
+-		Set<IIdType> addedResourceIds = new HashSet<IIdType>();
++		List<IBaseResource> includedResources = new BundleIncludeResolver(myContext)
++				.resolveIncludedResources(theResult, theBundleInclusionRule, theIncludes);
+ 
+ 		for (IBaseResource next : theResult) {
+-			if (next.getIdElement().isEmpty() == false) {
+-				addedResourceIds.add(next.getIdElement());
+-			}
+-		}
+-
+-		for (IBaseResource next : theResult) {
+-
+-			Set<String> containedIds = new HashSet<String>();
+-
+-			if (next instanceof DomainResource) {
+-				for (Resource nextContained : ((DomainResource) next).getContained()) {
+-					if (isNotBlank(nextContained.getId())) {
+-						containedIds.add(nextContained.getId());
+-					}
+-				}
+-			}
+-
+-			List<ResourceReferenceInfo> references = myContext.newTerser().getAllResourceReferences(next);
+-			do {
+-				List<IAnyResource> addedResourcesThisPass = new ArrayList<IAnyResource>();
+-
+-				for (ResourceReferenceInfo nextRefInfo : references) {
+-					if (theBundleInclusionRule != null
+-							&& !theBundleInclusionRule.shouldIncludeReferencedResource(nextRefInfo, theIncludes)) {
+-						continue;
+-					}
+-
+-					IAnyResource nextRes =
+-							(IAnyResource) nextRefInfo.getResourceReference().getResource();
+-					if (nextRes != null) {
+-						if (nextRes.getIdElement().hasIdPart()) {
+-							if (containedIds.contains(nextRes.getIdElement().getValue())) {
+-								// Don't add contained IDs as top level resources
+-								continue;
+-							}
+-
+-							IIdType id = nextRes.getIdElement();
+-							if (id.hasResourceType() == false) {
+-								String resName = myContext.getResourceType(nextRes);
+-								id = id.withResourceType(resName);
+-							}
+-
+-							if (!addedResourceIds.contains(id)) {
+-								addedResourceIds.add(id);
+-								addedResourcesThisPass.add(nextRes);
+-							}
+-						}
+-					}
+-				}
+-
+-				includedResources.addAll(addedResourcesThisPass);
+-
+-				// Linked resources may themselves have linked resources
+-				references = new ArrayList<ResourceReferenceInfo>();
+-				for (IAnyResource iResource : addedResourcesThisPass) {
+-					List<ResourceReferenceInfo> newReferences =
+-							myContext.newTerser().getAllResourceReferences(iResource);
+-					references.addAll(newReferences);
+-				}
+-			} while (references.isEmpty() == false);
+-
+ 			BundleEntryComponent entry = myBundle.addEntry().setResource((Resource) next);
+ 			Resource nextAsResource = (Resource) next;
+ 			IIdType id = populateBundleEntryFullUrl(next, entry);
+@@ -163,7 +100,7 @@ public class Dstu2_1BundleFactory implements IVersionSpecificBundleFactory {
+ 		/*
+ 		 * Actually add the resources to the bundle
+ 		 */
+-		for (IAnyResource next : includedResources) {
++		for (IBaseResource next : includedResources) {
+ 			BundleEntryComponent entry = myBundle.addEntry();
+ 			entry.setResource((Resource) next).getSearch().setMode(SearchEntryMode.INCLUDE);
+ 			populateBundleEntryFullUrl(next, entry);
+diff --git a/hapi-fhir-structures-dstu2/src/main/java/ca/uhn/fhir/rest/server/provider/dstu2/Dstu2BundleFactory.java b/hapi-fhir-structures-dstu2/src/main/java/ca/uhn/fhir/rest/server/provider/dstu2/Dstu2BundleFactory.java
+index 9673712..2d410de 100644
+--- a/hapi-fhir-structures-dstu2/src/main/java/ca/uhn/fhir/rest/server/provider/dstu2/Dstu2BundleFactory.java
++++ b/hapi-fhir-structures-dstu2/src/main/java/ca/uhn/fhir/rest/server/provider/dstu2/Dstu2BundleFactory.java
+@@ -36,7 +36,7 @@ import ca.uhn.fhir.model.valueset.BundleTypeEnum;
+ import ca.uhn.fhir.rest.api.BundleLinks;
+ import ca.uhn.fhir.rest.api.Constants;
+ import ca.uhn.fhir.rest.api.IVersionSpecificBundleFactory;
+-import ca.uhn.fhir.util.ResourceReferenceInfo;
++import ca.uhn.fhir.util.BundleIncludeResolver;
+ import jakarta.annotation.Nonnull;
+ import org.hl7.fhir.instance.model.api.IBaseResource;
+ import org.hl7.fhir.instance.model.api.IPrimitiveType;
+@@ -69,69 +69,12 @@ public class Dstu2BundleFactory implements IVersionSpecificBundleFactory {
+ 			Set<Include> theIncludes) {
+ 		ensureBundle();
+ 
+-		List<IResource> includedResources = new ArrayList<IResource>();
+-		Set<IdDt> addedResourceIds = new HashSet<IdDt>();
+-
+-		for (IBaseResource next : theResult) {
+-			if (next.getIdElement().isEmpty() == false) {
+-				addedResourceIds.add((IdDt) next.getIdElement());
+-			}
+-		}
++		List<IBaseResource> includedResources = new BundleIncludeResolver(myContext)
++				.resolveIncludedResources(theResult, theBundleInclusionRule, theIncludes);
+ 
+ 		for (IBaseResource nextBaseRes : theResult) {
+ 			IResource next = (IResource) nextBaseRes;
+ 
+-			Set<String> containedIds = new HashSet<String>();
+-			for (IResource nextContained : next.getContained().getContainedResources()) {
+-				if (nextContained.getId().isEmpty() == false) {
+-					containedIds.add(nextContained.getId().getValue());
+-				}
+-			}
+-
+-			List<ResourceReferenceInfo> references = myContext.newTerser().getAllResourceReferences(next);
+-			do {
+-				List<IResource> addedResourcesThisPass = new ArrayList<IResource>();
+-
+-				for (ResourceReferenceInfo nextRefInfo : references) {
+-					if (theBundleInclusionRule != null
+-							&& !theBundleInclusionRule.shouldIncludeReferencedResource(nextRefInfo, theIncludes)) {
+-						continue;
+-					}
+-
+-					IResource nextRes =
+-							(IResource) nextRefInfo.getResourceReference().getResource();
+-					if (nextRes != null) {
+-						if (nextRes.getId().hasIdPart()) {
+-							if (containedIds.contains(nextRes.getId().getValue())) {
+-								// Don't add contained IDs as top level resources
+-								continue;
+-							}
+-
+-							IdDt id = nextRes.getId();
+-							if (id.hasResourceType() == false) {
+-								String resName = myContext.getResourceType(nextRes);
+-								id = id.withResourceType(resName);
+-							}
+-
+-							if (!addedResourceIds.contains(id)) {
+-								addedResourceIds.add(id);
+-								addedResourcesThisPass.add(nextRes);
+-							}
+-						}
+-					}
+-				}
+-
+-				includedResources.addAll(addedResourcesThisPass);
+-
+-				// Linked resources may themselves have linked resources
+-				references = new ArrayList<ResourceReferenceInfo>();
+-				for (IResource iResource : addedResourcesThisPass) {
+-					List<ResourceReferenceInfo> newReferences =
+-							myContext.newTerser().getAllResourceReferences(iResource);
+-					references.addAll(newReferences);
+-				}
+-			} while (references.isEmpty() == false);
+-
+ 			Entry entry = myBundle.addEntry().setResource(next);
+ 			BundleEntryTransactionMethodEnum httpVerb = ResourceMetadataKeyEnum.ENTRY_TRANSACTION_METHOD.get(next);
+ 			if (httpVerb != null) {
+@@ -153,7 +96,8 @@ public class Dstu2BundleFactory implements IVersionSpecificBundleFactory {
+ 		/*
+ 		 * Actually add the resources to the bundle
+ 		 */
+-		for (IResource next : includedResources) {
++		for (IBaseResource nextBaseRes : includedResources) {
++			IResource next = (IResource) nextBaseRes;
+ 			Entry entry = myBundle.addEntry();
+ 			entry.setResource(next).getSearch().setMode(SearchEntryModeEnum.INCLUDE);
+ 			populateBundleEntryFullUrl(next, entry);
+diff --git a/hapi-fhir-structures-dstu3/src/main/java/org/hl7/fhir/dstu3/hapi/rest/server/Dstu3BundleFactory.java b/hapi-fhir-structures-dstu3/src/main/java/org/hl7/fhir/dstu3/hapi/rest/server/Dstu3BundleFactory.java
+index 49578c7..1afe71c 100644
+--- a/hapi-fhir-structures-dstu3/src/main/java/org/hl7/fhir/dstu3/hapi/rest/server/Dstu3BundleFactory.java
++++ b/hapi-fhir-structures-dstu3/src/main/java/org/hl7/fhir/dstu3/hapi/rest/server/Dstu3BundleFactory.java
+@@ -30,13 +30,12 @@ import ca.uhn.fhir.rest.api.BundleLinks;
+ import ca.uhn.fhir.rest.api.Constants;
+ import ca.uhn.fhir.rest.api.IVersionSpecificBundleFactory;
+ import ca.uhn.fhir.rest.server.RestfulServerUtils;
+-import ca.uhn.fhir.util.ResourceReferenceInfo;
++import ca.uhn.fhir.util.BundleIncludeResolver;
+ import jakarta.annotation.Nonnull;
+ import org.hl7.fhir.dstu3.model.Bundle;
+ import org.hl7.fhir.dstu3.model.Bundle.BundleEntryComponent;
+ import org.hl7.fhir.dstu3.model.Bundle.BundleLinkComponent;
+ import org.hl7.fhir.dstu3.model.Bundle.SearchEntryMode;
+-import org.hl7.fhir.dstu3.model.DomainResource;
+ import org.hl7.fhir.dstu3.model.IdType;
+ import org.hl7.fhir.dstu3.model.Resource;
+ import org.hl7.fhir.instance.model.api.IAnyResource;
+@@ -47,7 +46,6 @@ import org.hl7.fhir.instance.model.api.IPrimitiveType;
+ import java.math.BigDecimal;
+ import java.util.ArrayList;
+ import java.util.Date;
+-import java.util.HashSet;
+ import java.util.List;
+ import java.util.Set;
+ import java.util.UUID;
+@@ -72,71 +70,10 @@ public class Dstu3BundleFactory implements IVersionSpecificBundleFactory {
+ 			Set<Include> theIncludes) {
+ 		ensureBundle();
+ 
+-		List<IAnyResource> includedResources = new ArrayList<IAnyResource>();
+-		Set<IIdType> addedResourceIds = new HashSet<IIdType>();
++		List<IBaseResource> includedResources = new BundleIncludeResolver(myContext)
++				.resolveIncludedResources(theResult, theBundleInclusionRule, theIncludes);
+ 
+ 		for (IBaseResource next : theResult) {
+-			if (next.getIdElement().isEmpty() == false) {
+-				addedResourceIds.add(next.getIdElement());
+-			}
+-		}
+-
+-		for (IBaseResource next : theResult) {
+-
+-			Set<String> containedIds = new HashSet<String>();
+-
+-			if (next instanceof DomainResource) {
+-				for (Resource nextContained : ((DomainResource) next).getContained()) {
+-					if (isNotBlank(nextContained.getId())) {
+-						containedIds.add(nextContained.getId());
+-					}
+-				}
+-			}
+-
+-			List<ResourceReferenceInfo> references = myContext.newTerser().getAllResourceReferences(next);
+-			do {
+-				List<IAnyResource> addedResourcesThisPass = new ArrayList<IAnyResource>();
+-
+-				for (ResourceReferenceInfo nextRefInfo : references) {
+-					if (theBundleInclusionRule != null
+-							&& !theBundleInclusionRule.shouldIncludeReferencedResource(nextRefInfo, theIncludes)) {
+-						continue;
+-					}
+-
+-					IAnyResource nextRes =
+-							(IAnyResource) nextRefInfo.getResourceReference().getResource();
+-					if (nextRes != null) {
+-						if (nextRes.getIdElement().hasIdPart()) {
+-							if (containedIds.contains(nextRes.getIdElement().getValue())) {
+-								// Don't add contained IDs as top level resources
+-								continue;
+-							}
+-
+-							IIdType id = nextRes.getIdElement();
+-							if (id.hasResourceType() == false) {
+-								String resName = myContext.getResourceType(nextRes);
+-								id = id.withResourceType(resName);
+-							}
+-
+-							if (!addedResourceIds.contains(id)) {
+-								addedResourceIds.add(id);
+-								addedResourcesThisPass.add(nextRes);
+-							}
+-						}
+-					}
+-				}
+-
+-				includedResources.addAll(addedResourcesThisPass);
+-
+-				// Linked resources may themselves have linked resources
+-				references = new ArrayList<>();
+-				for (IAnyResource iResource : addedResourcesThisPass) {
+-					List<ResourceReferenceInfo> newReferences =
+-							myContext.newTerser().getAllResourceReferences(iResource);
+-					references.addAll(newReferences);
+-				}
+-			} while (references.isEmpty() == false);
+-
+ 			BundleEntryComponent entry = myBundle.addEntry().setResource((Resource) next);
+ 			Resource nextAsResource = (Resource) next;
+ 			IIdType id = populateBundleEntryFullUrl(next, entry);
+@@ -183,7 +120,7 @@ public class Dstu3BundleFactory implements IVersionSpecificBundleFactory {
+ 		/*
+ 		 * Actually add the resources to the bundle
+ 		 */
+-		for (IAnyResource next : includedResources) {
++		for (IBaseResource next : includedResources) {
+ 			BundleEntryComponent entry = myBundle.addEntry();
+ 			entry.setResource((Resource) next).getSearch().setMode(SearchEntryMode.INCLUDE);
+ 			populateBundleEntryFullUrl(next, entry);
+diff --git a/hapi-fhir-structures-hl7org-dstu2/src/main/java/ca/uhn/fhir/rest/server/provider/dstu2hl7org/Dstu2Hl7OrgBundleFactory.java b/hapi-fhir-structures-hl7org-dstu2/src/main/java/ca/uhn/fhir/rest/server/provider/dstu2hl7org/Dstu2Hl7OrgBundleFactory.java
+index 0deb4a5..6790e1c 100644
+--- a/hapi-fhir-structures-hl7org-dstu2/src/main/java/ca/uhn/fhir/rest/server/provider/dstu2hl7org/Dstu2Hl7OrgBundleFactory.java
++++ b/hapi-fhir-structures-hl7org-dstu2/src/main/java/ca/uhn/fhir/rest/server/provider/dstu2hl7org/Dstu2Hl7OrgBundleFactory.java
+@@ -30,17 +30,15 @@ import ca.uhn.fhir.rest.api.BundleLinks;
+ import ca.uhn.fhir.rest.api.Constants;
+ import ca.uhn.fhir.rest.api.IVersionSpecificBundleFactory;
+ import ca.uhn.fhir.rest.server.RestfulServerUtils;
+-import ca.uhn.fhir.util.ResourceReferenceInfo;
++import ca.uhn.fhir.util.BundleIncludeResolver;
+ import jakarta.annotation.Nonnull;
+ import org.hl7.fhir.dstu2.model.Bundle;
+ import org.hl7.fhir.dstu2.model.Bundle.BundleEntryComponent;
+ import org.hl7.fhir.dstu2.model.Bundle.BundleLinkComponent;
+ import org.hl7.fhir.dstu2.model.Bundle.SearchEntryMode;
+-import org.hl7.fhir.dstu2.model.DomainResource;
+ import org.hl7.fhir.dstu2.model.IdType;
+ import org.hl7.fhir.dstu2.model.InstantType;
+ import org.hl7.fhir.dstu2.model.Resource;
+-import org.hl7.fhir.instance.model.api.IAnyResource;
+ import org.hl7.fhir.instance.model.api.IBaseResource;
+ import org.hl7.fhir.instance.model.api.IIdType;
+ import org.hl7.fhir.instance.model.api.IPrimitiveType;
+@@ -48,7 +46,6 @@ import org.hl7.fhir.instance.model.api.IPrimitiveType;
+ import java.math.BigDecimal;
+ import java.util.ArrayList;
+ import java.util.Date;
+-import java.util.HashSet;
+ import java.util.List;
+ import java.util.Set;
+ import java.util.UUID;
+@@ -75,71 +72,10 @@ public class Dstu2Hl7OrgBundleFactory implements IVersionSpecificBundleFactory {
+ 			Set<Include> theIncludes) {
+ 		ensureBundle();
+ 
+-		List<IAnyResource> includedResources = new ArrayList<IAnyResource>();
+-		Set<IIdType> addedResourceIds = new HashSet<IIdType>();
++		List<IBaseResource> includedResources = new BundleIncludeResolver(myContext)
++				.resolveIncludedResources(theResult, theBundleInclusionRule, theIncludes);
+ 
+ 		for (IBaseResource next : theResult) {
+-			if (next.getIdElement().isEmpty() == false) {
+-				addedResourceIds.add(next.getIdElement());
+-			}
+-		}
+-
+-		for (IBaseResource next : theResult) {
+-
+-			Set<String> containedIds = new HashSet<String>();
+-
+-			if (next instanceof DomainResource) {
+-				for (Resource nextContained : ((DomainResource) next).getContained()) {
+-					if (isNotBlank(nextContained.getId())) {
+-						containedIds.add(nextContained.getId());
+-					}
+-				}
+-			}
+-
+-			List<ResourceReferenceInfo> references = myContext.newTerser().getAllResourceReferences(next);
+-			do {
+-				List<IAnyResource> addedResourcesThisPass = new ArrayList<IAnyResource>();
+-
+-				for (ResourceReferenceInfo nextRefInfo : references) {
+-					if (theBundleInclusionRule != null
+-							&& !theBundleInclusionRule.shouldIncludeReferencedResource(nextRefInfo, theIncludes)) {
+-						continue;
+-					}
+-
+-					IAnyResource nextRes =
+-							(IAnyResource) nextRefInfo.getResourceReference().getResource();
+-					if (nextRes != null) {
+-						if (nextRes.getIdElement().hasIdPart()) {
+-							if (containedIds.contains(nextRes.getIdElement().getValue())) {
+-								// Don't add contained IDs as top level resources
+-								continue;
+-							}
+-
+-							IIdType id = nextRes.getIdElement();
+-							if (id.hasResourceType() == false) {
+-								String resName = myContext.getResourceType(nextRes);
+-								id = id.withResourceType(resName);
+-							}
+-
+-							if (!addedResourceIds.contains(id)) {
+-								addedResourceIds.add(id);
+-								addedResourcesThisPass.add(nextRes);
+-							}
+-						}
+-					}
+-				}
+-
+-				includedResources.addAll(addedResourcesThisPass);
+-
+-				// Linked resources may themselves have linked resources
+-				references = new ArrayList<>();
+-				for (IAnyResource iResource : addedResourcesThisPass) {
+-					List<ResourceReferenceInfo> newReferences =
+-							myContext.newTerser().getAllResourceReferences(iResource);
+-					references.addAll(newReferences);
+-				}
+-			} while (references.isEmpty() == false);
+-
+ 			BundleEntryComponent entry = myBundle.addEntry().setResource((Resource) next);
+ 			Resource nextAsResource = (Resource) next;
+ 			IIdType id = populateBundleEntryFullUrl(next, entry);
+@@ -188,7 +124,7 @@ public class Dstu2Hl7OrgBundleFactory implements IVersionSpecificBundleFactory {
+ 		/*
+ 		 * Actually add the resources to the bundle
+ 		 */
+-		for (IAnyResource next : includedResources) {
++		for (IBaseResource next : includedResources) {
+ 			BundleEntryComponent entry = myBundle.addEntry();
+ 			entry.setResource((Resource) next).getSearch().setMode(SearchEntryMode.INCLUDE);
+ 			populateBundleEntryFullUrl(next, entry);
+diff --git a/hapi-fhir-structures-r4/src/main/java/org/hl7/fhir/r4/hapi/rest/server/R4BundleFactory.java b/hapi-fhir-structures-r4/src/main/java/org/hl7/fhir/r4/hapi/rest/server/R4BundleFactory.java
+index f0f6658..92d0f6a 100644
+--- a/hapi-fhir-structures-r4/src/main/java/org/hl7/fhir/r4/hapi/rest/server/R4BundleFactory.java
++++ b/hapi-fhir-structures-r4/src/main/java/org/hl7/fhir/r4/hapi/rest/server/R4BundleFactory.java
+@@ -30,7 +30,7 @@ import ca.uhn.fhir.rest.api.BundleLinks;
+ import ca.uhn.fhir.rest.api.Constants;
+ import ca.uhn.fhir.rest.api.IVersionSpecificBundleFactory;
+ import ca.uhn.fhir.rest.server.RestfulServerUtils;
+-import ca.uhn.fhir.util.ResourceReferenceInfo;
++import ca.uhn.fhir.util.BundleIncludeResolver;
+ import jakarta.annotation.Nonnull;
+ import jakarta.annotation.Nullable;
+ import org.hl7.fhir.instance.model.api.IAnyResource;
+@@ -41,14 +41,12 @@ import org.hl7.fhir.r4.model.Bundle;
+ import org.hl7.fhir.r4.model.Bundle.BundleEntryComponent;
+ import org.hl7.fhir.r4.model.Bundle.BundleLinkComponent;
+ import org.hl7.fhir.r4.model.Bundle.SearchEntryMode;
+-import org.hl7.fhir.r4.model.DomainResource;
+ import org.hl7.fhir.r4.model.IdType;
+ import org.hl7.fhir.r4.model.Resource;
+ 
+ import java.math.BigDecimal;
+ import java.util.ArrayList;
+ import java.util.Date;
+-import java.util.HashSet;
+ import java.util.List;
+ import java.util.Set;
+ import java.util.UUID;
+@@ -74,70 +72,10 @@ public class R4BundleFactory implements IVersionSpecificBundleFactory {
+ 			Set<Include> theIncludes) {
+ 		ensureBundle();
+ 
+-		List<IAnyResource> includedResources = new ArrayList<>();
+-		Set<IIdType> addedResourceIds = new HashSet<>();
++		List<IBaseResource> includedResources = new BundleIncludeResolver(myContext)
++				.resolveIncludedResources(theResult, theBundleInclusionRule, theIncludes);
+ 
+ 		for (IBaseResource next : theResult) {
+-			if (!next.getIdElement().isEmpty()) {
+-				addedResourceIds.add(next.getIdElement());
+-			}
+-		}
+-
+-		for (IBaseResource next : theResult) {
+-			Set<String> containedIds = new HashSet<>();
+-
+-			if (next instanceof DomainResource) {
+-				for (Resource nextContained : ((DomainResource) next).getContained()) {
+-					if (isNotBlank(nextContained.getId())) {
+-						containedIds.add(nextContained.getId());
+-					}
+-				}
+-			}
+-
+-			List<ResourceReferenceInfo> references = myContext.newTerser().getAllResourceReferences(next);
+-			do {
+-				List<IAnyResource> addedResourcesThisPass = new ArrayList<>();
+-
+-				for (ResourceReferenceInfo nextRefInfo : references) {
+-					if (theBundleInclusionRule != null
+-							&& !theBundleInclusionRule.shouldIncludeReferencedResource(nextRefInfo, theIncludes)) {
+-						continue;
+-					}
+-
+-					IAnyResource nextRes =
+-							(IAnyResource) nextRefInfo.getResourceReference().getResource();
+-					if (nextRes != null) {
+-						if (nextRes.getIdElement().hasIdPart()) {
+-							if (containedIds.contains(nextRes.getIdElement().getValue())) {
+-								// Don't add contained IDs as top level resources
+-								continue;
+-							}
+-
+-							IIdType id = nextRes.getIdElement();
+-							if (!id.hasResourceType()) {
+-								String resName = myContext.getResourceType(nextRes);
+-								id = id.withResourceType(resName);
+-							}
+-
+-							if (!addedResourceIds.contains(id)) {
+-								addedResourceIds.add(id);
+-								addedResourcesThisPass.add(nextRes);
+-							}
+-						}
+-					}
+-				}
+-
+-				includedResources.addAll(addedResourcesThisPass);
+-
+-				// Linked resources may themselves have linked resources
+-				references = new ArrayList<>();
+-				for (IAnyResource iResource : addedResourcesThisPass) {
+-					List<ResourceReferenceInfo> newReferences =
+-							myContext.newTerser().getAllResourceReferences(iResource);
+-					references.addAll(newReferences);
+-				}
+-			} while (!references.isEmpty());
+-
+ 			BundleEntryComponent entry = myBundle.addEntry().setResource((Resource) next);
+ 			Resource nextAsResource = (Resource) next;
+ 			IIdType id = populateBundleEntryFullUrl(next, entry);
+@@ -190,7 +128,7 @@ public class R4BundleFactory implements IVersionSpecificBundleFactory {
+ 		/*
+ 		 * Actually add the resources to the bundle
+ 		 */
+-		for (IAnyResource next : includedResources) {
++		for (IBaseResource next : includedResources) {
+ 			BundleEntryComponent entry = myBundle.addEntry();
+ 			entry.setResource((Resource) next).getSearch().setMode(SearchEntryMode.INCLUDE);
+ 			populateBundleEntryFullUrl(next, entry);
+diff --git a/hapi-fhir-structures-r4b/src/main/java/org/hl7/fhir/r4b/hapi/rest/server/R4BBundleFactory.java b/hapi-fhir-structures-r4b/src/main/java/org/hl7/fhir/r4b/hapi/rest/server/R4BBundleFactory.java
+index b9f9124..db3844f 100644
+--- a/hapi-fhir-structures-r4b/src/main/java/org/hl7/fhir/r4b/hapi/rest/server/R4BBundleFactory.java
++++ b/hapi-fhir-structures-r4b/src/main/java/org/hl7/fhir/r4b/hapi/rest/server/R4BBundleFactory.java
+@@ -30,7 +30,7 @@ import ca.uhn.fhir.rest.api.BundleLinks;
+ import ca.uhn.fhir.rest.api.Constants;
+ import ca.uhn.fhir.rest.api.IVersionSpecificBundleFactory;
+ import ca.uhn.fhir.rest.server.RestfulServerUtils;
+-import ca.uhn.fhir.util.ResourceReferenceInfo;
++import ca.uhn.fhir.util.BundleIncludeResolver;
+ import jakarta.annotation.Nonnull;
+ import org.hl7.fhir.instance.model.api.IAnyResource;
+ import org.hl7.fhir.instance.model.api.IBaseResource;
+@@ -40,14 +40,12 @@ import org.hl7.fhir.r4b.model.Bundle;
+ import org.hl7.fhir.r4b.model.Bundle.BundleEntryComponent;
+ import org.hl7.fhir.r4b.model.Bundle.BundleLinkComponent;
+ import org.hl7.fhir.r4b.model.Bundle.SearchEntryMode;
+-import org.hl7.fhir.r4b.model.DomainResource;
+ import org.hl7.fhir.r4b.model.IdType;
+ import org.hl7.fhir.r4b.model.Resource;
+ 
+ import java.math.BigDecimal;
+ import java.util.ArrayList;
+ import java.util.Date;
+-import java.util.HashSet;
+ import java.util.List;
+ import java.util.Set;
+ import java.util.UUID;
+@@ -73,71 +71,10 @@ public class R4BBundleFactory implements IVersionSpecificBundleFactory {
+ 			Set<Include> theIncludes) {
+ 		ensureBundle();
+ 
+-		List<IAnyResource> includedResources = new ArrayList<IAnyResource>();
+-		Set<IIdType> addedResourceIds = new HashSet<IIdType>();
++		List<IBaseResource> includedResources = new BundleIncludeResolver(myContext)
++				.resolveIncludedResources(theResult, theBundleInclusionRule, theIncludes);
+ 
+ 		for (IBaseResource next : theResult) {
+-			if (next.getIdElement().isEmpty() == false) {
+-				addedResourceIds.add(next.getIdElement());
+-			}
+-		}
+-
+-		for (IBaseResource next : theResult) {
+-
+-			Set<String> containedIds = new HashSet<String>();
+-
+-			if (next instanceof DomainResource) {
+-				for (Resource nextContained : ((DomainResource) next).getContained()) {
+-					if (isNotBlank(nextContained.getId())) {
+-						containedIds.add(nextContained.getId());
+-					}
+-				}
+-			}
+-
+-			List<ResourceReferenceInfo> references = myContext.newTerser().getAllResourceReferences(next);
+-			do {
+-				List<IAnyResource> addedResourcesThisPass = new ArrayList<IAnyResource>();
+-
+-				for (ResourceReferenceInfo nextRefInfo : references) {
+-					if (theBundleInclusionRule != null
+-							&& !theBundleInclusionRule.shouldIncludeReferencedResource(nextRefInfo, theIncludes)) {
+-						continue;
+-					}
+-
+-					IAnyResource nextRes =
+-							(IAnyResource) nextRefInfo.getResourceReference().getResource();
+-					if (nextRes != null) {
+-						if (nextRes.getIdElement().hasIdPart()) {
+-							if (containedIds.contains(nextRes.getIdElement().getValue())) {
+-								// Don't add contained IDs as top level resources
+-								continue;
+-							}
+-
+-							IIdType id = nextRes.getIdElement();
+-							if (id.hasResourceType() == false) {
+-								String resName = myContext.getResourceType(nextRes);
+-								id = id.withResourceType(resName);
+-							}
+-
+-							if (!addedResourceIds.contains(id)) {
+-								addedResourceIds.add(id);
+-								addedResourcesThisPass.add(nextRes);
+-							}
+-						}
+-					}
+-				}
+-
+-				includedResources.addAll(addedResourcesThisPass);
+-
+-				// Linked resources may themselves have linked resources
+-				references = new ArrayList<>();
+-				for (IAnyResource iResource : addedResourcesThisPass) {
+-					List<ResourceReferenceInfo> newReferences =
+-							myContext.newTerser().getAllResourceReferences(iResource);
+-					references.addAll(newReferences);
+-				}
+-			} while (references.isEmpty() == false);
+-
+ 			BundleEntryComponent entry = myBundle.addEntry().setResource((Resource) next);
+ 			Resource nextAsResource = (Resource) next;
+ 			IIdType id = populateBundleEntryFullUrl(next, entry);
+@@ -187,7 +124,7 @@ public class R4BBundleFactory implements IVersionSpecificBundleFactory {
+ 		/*
+ 		 * Actually add the resources to the bundle
+ 		 */
+-		for (IAnyResource next : includedResources) {
++		for (IBaseResource next : includedResources) {
+ 			BundleEntryComponent entry = myBundle.addEntry();
+ 			entry.setResource((Resource) next).getSearch().setMode(SearchEntryMode.INCLUDE);
+ 			populateBundleEntryFullUrl(next, entry);
+diff --git a/hapi-fhir-structures-r5/src/main/java/org/hl7/fhir/r5/hapi/rest/server/R5BundleFactory.java b/hapi-fhir-structures-r5/src/main/java/org/hl7/fhir/r5/hapi/rest/server/R5BundleFactory.java
+index aae865b..0d875f0 100644
+--- a/hapi-fhir-structures-r5/src/main/java/org/hl7/fhir/r5/hapi/rest/server/R5BundleFactory.java
++++ b/hapi-fhir-structures-r5/src/main/java/org/hl7/fhir/r5/hapi/rest/server/R5BundleFactory.java
+@@ -30,7 +30,7 @@ import ca.uhn.fhir.rest.api.BundleLinks;
+ import ca.uhn.fhir.rest.api.Constants;
+ import ca.uhn.fhir.rest.api.IVersionSpecificBundleFactory;
+ import ca.uhn.fhir.rest.server.RestfulServerUtils;
+-import ca.uhn.fhir.util.ResourceReferenceInfo;
++import ca.uhn.fhir.util.BundleIncludeResolver;
+ import jakarta.annotation.Nonnull;
+ import org.hl7.fhir.instance.model.api.IAnyResource;
+ import org.hl7.fhir.instance.model.api.IBaseResource;
+@@ -40,14 +40,12 @@ import org.hl7.fhir.r5.model.Bundle;
+ import org.hl7.fhir.r5.model.Bundle.BundleEntryComponent;
+ import org.hl7.fhir.r5.model.Bundle.BundleLinkComponent;
+ import org.hl7.fhir.r5.model.Bundle.SearchEntryMode;
+-import org.hl7.fhir.r5.model.DomainResource;
+ import org.hl7.fhir.r5.model.IdType;
+ import org.hl7.fhir.r5.model.Resource;
+ 
+ import java.math.BigDecimal;
+ import java.util.ArrayList;
+ import java.util.Date;
+-import java.util.HashSet;
+ import java.util.List;
+ import java.util.Set;
+ import java.util.UUID;
+@@ -73,71 +71,10 @@ public class R5BundleFactory implements IVersionSpecificBundleFactory {
+ 			Set<Include> theIncludes) {
+ 		ensureBundle();
+ 
+-		List<IAnyResource> includedResources = new ArrayList<IAnyResource>();
+-		Set<IIdType> addedResourceIds = new HashSet<IIdType>();
++		List<IBaseResource> includedResources = new BundleIncludeResolver(myContext)
++				.resolveIncludedResources(theResult, theBundleInclusionRule, theIncludes);
+ 
+ 		for (IBaseResource next : theResult) {
+-			if (next.getIdElement().isEmpty() == false) {
+-				addedResourceIds.add(next.getIdElement());
+-			}
+-		}
+-
+-		for (IBaseResource next : theResult) {
+-
+-			Set<String> containedIds = new HashSet<String>();
+-
+-			if (next instanceof DomainResource) {
+-				for (Resource nextContained : ((DomainResource) next).getContained()) {
+-					if (isNotBlank(nextContained.getId())) {
+-						containedIds.add(nextContained.getId());
+-					}
+-				}
+-			}
+-
+-			List<ResourceReferenceInfo> references = myContext.newTerser().getAllResourceReferences(next);
+-			do {
+-				List<IAnyResource> addedResourcesThisPass = new ArrayList<IAnyResource>();
+-
+-				for (ResourceReferenceInfo nextRefInfo : references) {
+-					if (theBundleInclusionRule != null
+-							&& !theBundleInclusionRule.shouldIncludeReferencedResource(nextRefInfo, theIncludes)) {
+-						continue;
+-					}
+-
+-					IAnyResource nextRes =
+-							(IAnyResource) nextRefInfo.getResourceReference().getResource();
+-					if (nextRes != null) {
+-						if (nextRes.getIdElement().hasIdPart()) {
+-							if (containedIds.contains(nextRes.getIdElement().getValue())) {
+-								// Don't add contained IDs as top level resources
+-								continue;
+-							}
+-
+-							IIdType id = nextRes.getIdElement();
+-							if (id.hasResourceType() == false) {
+-								String resName = myContext.getResourceType(nextRes);
+-								id = id.withResourceType(resName);
+-							}
+-
+-							if (!addedResourceIds.contains(id)) {
+-								addedResourceIds.add(id);
+-								addedResourcesThisPass.add(nextRes);
+-							}
+-						}
+-					}
+-				}
+-
+-				includedResources.addAll(addedResourcesThisPass);
+-
+-				// Linked resources may themselves have linked resources
+-				references = new ArrayList<>();
+-				for (IAnyResource iResource : addedResourcesThisPass) {
+-					List<ResourceReferenceInfo> newReferences =
+-							myContext.newTerser().getAllResourceReferences(iResource);
+-					references.addAll(newReferences);
+-				}
+-			} while (references.isEmpty() == false);
+-
+ 			BundleEntryComponent entry = myBundle.addEntry().setResource((Resource) next);
+ 			Resource nextAsResource = (Resource) next;
+ 			IIdType id = populateBundleEntryFullUrl(next, entry);
+@@ -187,7 +124,7 @@ public class R5BundleFactory implements IVersionSpecificBundleFactory {
+ 		/*
+ 		 * Actually add the resources to the bundle
+ 		 */
+-		for (IAnyResource next : includedResources) {
++		for (IBaseResource next : includedResources) {
+ 			BundleEntryComponent entry = myBundle.addEntry();
+ 			entry.setResource((Resource) next).getSearch().setMode(SearchEntryMode.INCLUDE);
+ 			populateBundleEntryFullUrl(next, entry);
