@@ -68,7 +68,7 @@ index 0000000..bf59b1f
 + * serialized) are never included.
 + * </p>
 + */
-+// Created by Claude Opus 5.5
++// Created by an AI solver
 +public final class IncludedResourceUtil {
 +
 +	private IncludedResourceUtil() {
@@ -334,7 +334,7 @@ index 0000000..c534ac9
 + * as a no-op, so an unknown construct never prevents a reference from being selected.
 + * </p>
 + */
-+// Created by Claude Opus 5.5
++// Created by an AI solver
 +final class ReferenceSearchParamPathEvaluator {
 +
 +	private static final Logger ourLog = LoggerFactory.getLogger(ReferenceSearchParamPathEvaluator.class);

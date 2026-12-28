@@ -52,7 +52,7 @@ index 0000000..eb6300e
 + * resources, by walking the references of the search matches and taking the resources those
 + * references carry.
 + */
-+// Created by claude-opus-5-5
++// Created by an AI solver
 +public final class BundleIncludeUtil {
 +
 +	private BundleIncludeUtil() {
@@ -642,7 +642,7 @@ index 0000000..879c41e
 + * same way for every FHIR version, including the ones without a FHIRPath engine.
 + * </p>
 + */
-+// Created by claude-opus-5-5
++// Created by an AI solver
 +final class SearchParamPathEvaluator {
 +
 +	private static final Logger ourLog = LoggerFactory.getLogger(SearchParamPathEvaluator.class);

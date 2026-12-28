@@ -71,7 +71,7 @@ index 0000000..fb08f29
 + * resource, and contained resources are never added.
 + * </p>
 + */
-+// Created by Claude Opus 5.5
++// Created by an AI solver
 +public final class BundleIncludeUtil {
 +
 +	/**
