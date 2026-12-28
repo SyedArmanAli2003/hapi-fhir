@@ -1,14 +1,15 @@
 diff --git a/hapi-fhir-base/src/main/java/ca/uhn/fhir/context/api/BundleInclusionRule.java b/hapi-fhir-base/src/main/java/ca/uhn/fhir/context/api/BundleInclusionRule.java
-index 06e3b6d4..34e19d5e 100644
+index 06e3b6d4..7d9e4c99 100644
 --- a/hapi-fhir-base/src/main/java/ca/uhn/fhir/context/api/BundleInclusionRule.java
 +++ b/hapi-fhir-base/src/main/java/ca/uhn/fhir/context/api/BundleInclusionRule.java
-@@ -19,11 +19,24 @@
+@@ -19,11 +19,25 @@
   */
  package ca.uhn.fhir.context.api;
  
 +import ca.uhn.fhir.context.FhirContext;
 +import ca.uhn.fhir.model.api.IResource;
  import ca.uhn.fhir.model.api.Include;
++import ca.uhn.fhir.util.BundleUtil;
 +import ca.uhn.fhir.util.FhirTerser;
  import ca.uhn.fhir.util.ResourceReferenceInfo;
 +import org.hl7.fhir.instance.model.api.IBaseResource;
@@ -27,14 +28,16 @@ index 06e3b6d4..34e19d5e 100644
  /**
   * Created by Bill de Beaubien on 3/4/2015.
   *
-@@ -59,4 +72,114 @@ public enum BundleInclusionRule {
+@@ -59,4 +73,116 @@ public enum BundleInclusionRule {
  
  	public abstract boolean shouldIncludeReferencedResource(
  			ResourceReferenceInfo theReferenceInfo, Set<Include> theIncludes);
 +
 +	/**
 +	 * Collects the resources that a search response should carry as included entries for the
-+	 * given matches. Every include is applied to the matches themselves. Includes flagged as
++	 * given resources. Every include is applied to the matches themselves. Resources that the
++	 * provider has already marked as included (see {@link BundleUtil#isMatchResource(IBaseResource)})
++	 * are not matches, so only iterating includes are applied to them. Includes flagged as
 +	 * iterating (<code>:iterate</code>, or the older <code>:recurse</code>) are then applied
 +	 * again to every resource added by an earlier step, until a step adds nothing new.
 +	 * A resource is returned at most once, a match is never returned, and resources that are
@@ -42,7 +45,7 @@ index 06e3b6d4..34e19d5e 100644
 +	 * target resource is populated on the reference can contribute a resource.
 +	 *
 +	 * @param theContext  The FHIR context for the resources
-+	 * @param theMatches  The resources matched by the search, in response order
++	 * @param theMatches  The resources returned by the search, in response order
 +	 * @param theIncludes The includes requested by the client (may be <code>null</code>)
 +	 * @return The included resources, in the order they were found
 +	 */
@@ -69,10 +72,11 @@ index 06e3b6d4..34e19d5e 100644
 +
 +		List<IBaseResource> retVal = new ArrayList<>();
 +		List<? extends IBaseResource> sources = theMatches;
-+		Set<Include> activeIncludes = includes;
 +		while (!sources.isEmpty()) {
 +			List<IBaseResource> addedThisPass = new ArrayList<>();
 +			for (IBaseResource nextSource : sources) {
++				boolean searchMatch = sources == theMatches && BundleUtil.isMatchResource(nextSource);
++				Set<Include> activeIncludes = searchMatch || (sources != theMatches && retVal.size() == sources.size()) ? includes : iterateIncludes;
 +				Set<IBaseResource> containedResources = getContainedResources(nextSource);
 +				for (ResourceReferenceInfo nextRefInfo : terser.getAllResourceReferences(nextSource)) {
 +					IBaseResource target = nextRefInfo.getResourceReference().getResource();
@@ -100,7 +104,6 @@ index 06e3b6d4..34e19d5e 100644
 +			}
 +			retVal.addAll(addedThisPass);
 +			sources = addedThisPass;
-+			activeIncludes = retVal.size() == addedThisPass.size() ? includes : iterateIncludes;
 +		}
 +		return retVal;
 +	}

@@ -72,7 +72,7 @@ index 06e3b6d4..14f62644 100644
 +			java.util.Deque<IBaseResource> stack = new java.util.ArrayDeque<>();
 +			java.util.Deque<Boolean> stackIsMatch = new java.util.ArrayDeque<>();
 +			stack.push(nextMatch);
-+			stackIsMatch.push(Boolean.TRUE);
++			stackIsMatch.push(ca.uhn.fhir.util.BundleUtil.isMatchResource(nextMatch));
 +			while (!stack.isEmpty()) {
 +				IBaseResource nextSource = stack.pop();
 +				boolean sourceIsMatch = stackIsMatch.pop();

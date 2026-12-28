@@ -2,6 +2,8 @@
 
 Running log for the Olympus task built on hapi-fhir. Stage: **local build complete; platform steps not run** (see "Blocked").
 
+> **Status 2026-12-28:** a rule for provider-marked includes was added to the description, tests and solution. The hashes and results below still describe the version before it; the full verification of the new files is running and will replace them.
+
 ## Identity
 
 - Repository: https://github.com/hapifhir/hapi-fhir

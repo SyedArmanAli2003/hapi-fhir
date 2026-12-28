@@ -695,14 +695,16 @@ index 00000000..479ea407
 +}
 diff --git a/hapi-fhir-structures-r4/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionR4a7c3e19fTest.java b/hapi-fhir-structures-r4/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionR4a7c3e19fTest.java
 new file mode 100644
-index 00000000..c4896b83
+index 00000000..4430ecc6
 --- /dev/null
 +++ b/hapi-fhir-structures-r4/src/test/java/ca/uhn/fhir/rest/server/IncludeSelectionR4a7c3e19fTest.java
-@@ -0,0 +1,549 @@
+@@ -0,0 +1,579 @@
 +package ca.uhn.fhir.rest.server;
 +
 +import ca.uhn.fhir.context.FhirContext;
 +import ca.uhn.fhir.model.api.Include;
++import ca.uhn.fhir.model.api.ResourceMetadataKeyEnum;
++import ca.uhn.fhir.model.valueset.BundleEntrySearchModeEnum;
 +import ca.uhn.fhir.rest.annotation.IncludeParam;
 +import ca.uhn.fhir.rest.annotation.Search;
 +import ca.uhn.fhir.rest.api.EncodingEnum;
@@ -1066,6 +1068,34 @@ index 00000000..c4896b83
 +		assertThat(includeIds(bundle)).containsExactly("Organization/shared");
 +	}
 +
++	@Test
++	void plainIncludeIsNotAppliedToResourcesTheProviderMarkedAsIncluded() {
++		Organization[] orgs = organizationChain("o", 3, false);
++		ourMatches = List.of(patientWithOrganization("p1", "x1"), markedAsIncluded(orgs[0]));
++
++		Bundle bundle = search("/Patient?_include=Patient:organization&_include=Organization:partof");
++
++		assertThat(matchIds(bundle)).containsExactly("Patient/p1");
++		assertThat(includeIds(bundle)).containsExactlyInAnyOrder("Organization/o1", "Organization/x1");
++	}
++
++	@Test
++	void iterateIncludeIsAppliedToResourcesTheProviderMarkedAsIncluded() {
++		ourMatches = List.of(
++				patientWithOrganization("p1", "x1"), markedAsIncluded(organizationChain("a", 3, true)[0]));
++
++		Bundle bundle = search("/Patient?_include:iterate=Organization:partof&_include=Organization:endpoint");
++
++		assertThat(matchIds(bundle)).containsExactly("Patient/p1");
++		assertThat(includeIds(bundle))
++				.containsExactlyInAnyOrder("Organization/a1", "Organization/a2", "Organization/a3");
++	}
++
++	private static Organization markedAsIncluded(Organization theOrganization) {
++		ResourceMetadataKeyEnum.ENTRY_SEARCH_MODE.put(theOrganization, BundleEntrySearchModeEnum.INCLUDE);
++		return theOrganization;
++	}
++
 +	private static Bundle search(String theUrl) {
 +		return ourServer.fhirRequest(theUrl).get().assertStatus(200).getBodyAsResource(Bundle.class);
 +	}
@@ -1219,8 +1249,8 @@ index 00000000..c4896b83
 +		}
 +
 +		@Search
-+		public List<Patient> search(@IncludeParam Set<Include> theIncludes) {
-+			return matchesOf(Patient.class);
++		public List<IBaseResource> search(@IncludeParam Set<Include> theIncludes) {
++			return ourMatches;
 +		}
 +	}
 +
@@ -1570,7 +1600,7 @@ index 00000000..1631ac31
 +}
 diff --git a/test.sh b/test.sh
 new file mode 100755
-index 00000000..0f32a72b
+index 00000000..96644443
 --- /dev/null
 +++ b/test.sh
 @@ -0,0 +1,230 @@
@@ -1615,7 +1645,7 @@ index 00000000..0f32a72b
 +
 +modules="hapi-fhir-base,hapi-fhir-server,hapi-fhir-structures-dstu2,hapi-fhir-structures-hl7org-dstu2,hapi-fhir-structures-dstu2.1,hapi-fhir-structures-dstu3,hapi-fhir-structures-r4,hapi-fhir-structures-r4b,hapi-fhir-structures-r5"
 +new_tests="IncludeSelectionR4a7c3e19fTest,IncludeSelectionR5a7c3e19fTest,IncludeSelectionR4Ba7c3e19fTest,IncludeSelectionDstu3a7c3e19fTest,IncludeSelectionDstu21a7c3e19fTest,IncludeSelectionHl7OrgDstu2a7c3e19fTest,IncludeSelectionDstu2a7c3e19fTest"
-+new_expected=36
++new_expected=38
 +
 +if [ "$mode" = "new" ]; then
 +	tests="$new_tests"
